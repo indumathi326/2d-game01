@@ -320,15 +320,18 @@
     elapsed: 0,
   };
 
-  // Seed ambient rising embers
-  for (let i = 0; i < 22; i++) {
+  // Seed ambient rising embers (furnace mouth + workshop air)
+  for (let i = 0; i < 42; i++) {
+    const inAir = i >= 24;
     state.ambientEmbers.push({
-      x: 205 + Math.random() * 105,
-      y: 250 + Math.random() * 115,
-      vy: 16 + Math.random() * 28,
-      size: 1.5 + Math.random() * 2.5,
-      alpha: 0.3 + Math.random() * 0.6,
+      x: inAir ? 40 + Math.random() * 880 : 195 + Math.random() * 120,
+      y: inAir ? 60 + Math.random() * 400 : 255 + Math.random() * 115,
+      vy: inAir ? 10 + Math.random() * 20 : 22 + Math.random() * 34,
+      size: inAir ? (Math.random() < 0.7 ? 3 : 6) : (Math.random() < 0.55 ? 3 : 6),
+      alpha: 0.4 + Math.random() * 0.6,
       phase: Math.random() * Math.PI * 2,
+      inAir,
+      tone: Math.random() < 0.45 ? "#ffd166" : Math.random() < 0.75 ? "#ff7b25" : "#ff451f",
     });
   }
 
@@ -675,13 +678,18 @@
   function update(dt) {
     state.elapsed += dt;
 
-    // Ambient embers
+    // Ambient embers (hearth + floating workshop embers)
     for (const e of state.ambientEmbers) {
-      e.y -= e.vy * dt * (0.7 + state.hearthHeat * 0.9);
-      e.x += Math.sin(state.elapsed * 2.2 + e.phase) * 14 * dt;
-      if (e.y < 140) {
-        e.y = 350 + Math.random() * 35;
-        e.x = 200 + Math.random() * 110;
+      e.y -= e.vy * dt * (e.inAir ? 0.65 + state.hearthHeat * 0.45 : 0.75 + state.hearthHeat * 0.95);
+      e.x += Math.sin(state.elapsed * 2.4 + e.phase) * (e.inAir ? 18 : 12) * dt;
+      if (e.inAir) {
+        if (e.y < 36) {
+          e.y = 390 + Math.random() * 90;
+          e.x = 40 + Math.random() * 880;
+        }
+      } else if (e.y < 210) {
+        e.y = 345 + Math.random() * 24;
+        e.x = 195 + Math.random() * 120;
       }
     }
 
@@ -922,139 +930,408 @@
     ctx.restore();
   }
 
-  function drawWorkshopWallBackdrop(w, h) {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, "#1c171b");
-    grad.addColorStop(0.65, "#261d21");
-    grad.addColorStop(1, "#171215");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+  // Dark-Fantasy Pixel-Art Workshop Background (320x180 virtual pixel grid @ 3x)
+  const PX = 3;
+  const PW = WORLD_W / PX; // 320
+  const PH = WORLD_H / PX; // 180
+  let bgPixelCanvas = null;
 
-    // Subtle stone masonry lines across full viewport
-    ctx.strokeStyle = "rgba(255, 220, 190, 0.035)";
-    ctx.lineWidth = 1;
-    const brickH = 38;
-    const brickW = 84;
-    for (let row = 0; row * brickH < h; row++) {
+  function hash2(x, y) {
+    const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+    return n - Math.floor(n);
+  }
+
+  function pxSet(g, x, y, w, h, color) {
+    g.fillStyle = color;
+    g.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
+  }
+
+  function pxBevelBox(g, x, y, w, h, base, hi, lo, border = "#0e0a0e") {
+    pxSet(g, x, y, w, h, border);
+    if (w > 2 && h > 2) {
+      pxSet(g, x + 1, y + 1, w - 2, h - 2, base);
+      pxSet(g, x + 1, y + 1, w - 2, 1, hi);
+      pxSet(g, x + 1, y + 1, 1, h - 2, hi);
+      pxSet(g, x + 1, y + h - 2, w - 2, 1, lo);
+      pxSet(g, x + w - 2, y + 1, 1, h - 2, lo);
+    }
+  }
+
+  function buildPixelWorkshopBackground() {
+    const off = document.createElement("canvas");
+    off.width = PW;
+    off.height = PH;
+    const g = off.getContext("2d");
+    g.imageSmoothingEnabled = false;
+
+    // 1. Stone Wall Masonry (0..138)
+    pxSet(g, 0, 0, PW, 138, "#0f0b10");
+    const brickW = 20;
+    const brickH = 10;
+    const wallShades = ["#1b141a", "#221920", "#291e25", "#1f171d", "#2f2228"];
+
+    for (let row = 0; row < 14; row++) {
       const y = row * brickH;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
+      const offset = (row % 2) * 10;
+      for (let col = -1; col < 17; col++) {
+        const x = col * brickW + offset;
+        const n = hash2(col + row * 19, row);
+        const shade = wallShades[Math.floor(n * wallShades.length)];
 
-      const offset = (row % 2) * (brickW * 0.5);
-      for (let x = offset; x < w; x += brickW) {
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x, y + brickH);
-        ctx.stroke();
+        // Warmth falloff toward furnace (cx ~85, cy ~105) and sconces
+        const cx = x + brickW * 0.5;
+        const cy = y + brickH * 0.5;
+        const distFurnace = Math.hypot(cx - 86, cy - 102);
+        const distSconceL = Math.hypot(cx - 16, cy - 28);
+        const distSconceR = Math.hypot(cx - 270, cy - 30);
+        const warm = distFurnace < 82 || distSconceL < 34 || distSconceR < 34;
+
+        pxSet(g, x + 1, y + 1, brickW - 2, brickH - 2, shade);
+        // Top highlight edge
+        pxSet(g, x + 1, y + 1, brickW - 2, 1, warm ? "#4c3228" : "#352831");
+        // Bottom shadow edge
+        pxSet(g, x + 1, y + brickH - 2, brickW - 2, 1, "#130d12");
+
+        // Occasional chipped stone / crack / soot pixel texture
+        if (n > 0.72) {
+          pxSet(g, x + 4, y + 4, 3, 1, "#120c10");
+          pxSet(g, x + 6, y + 5, 2, 1, "#120c10");
+        } else if (n < 0.22) {
+          pxSet(g, x + 11, y + 3, 4, 2, warm ? "#3b2520" : "#251c24");
+        }
       }
     }
+
+    // 2. Gothic Arched Slit Window (right alcove: x=284..304, y=20..68)
+    pxBevelBox(g, 281, 18, 26, 52, "#241b22", "#473335", "#130d12", "#0b080c");
+    pxSet(g, 285, 22, 18, 44, "#0b1124");
+    pxSet(g, 287, 24, 14, 40, "#111a36");
+    // Faint moon sliver & stars
+    pxSet(g, 296, 28, 3, 4, "#f4d58d");
+    pxSet(g, 295, 29, 2, 2, "#111a36");
+    pxSet(g, 289, 34, 1, 1, "#ffdca8");
+    pxSet(g, 293, 42, 1, 1, "#b8c7ff");
+    // Wrought iron window bars
+    pxSet(g, 291, 22, 1, 44, "#25262e");
+    pxSet(g, 297, 22, 1, 44, "#25262e");
+    pxSet(g, 285, 38, 18, 1, "#25262e");
+    pxSet(g, 285, 52, 18, 1, "#25262e");
+    // Warm golden rim on inner stone sill
+    pxSet(g, 284, 65, 20, 2, "#63412b");
+
+    // 3. Heavy Timber Ceiling Beam & Left/Right Stone Pilasters
+    pxSet(g, 0, 0, PW, 9, "#2d1b14");
+    pxSet(g, 0, 0, PW, 2, "#462b1f");
+    pxSet(g, 0, 7, PW, 2, "#170d0a");
+    for (let bx = 6; bx < PW; bx += 38) {
+      pxSet(g, bx, 0, 4, 10, "#242730");
+      pxSet(g, bx + 1, 2, 2, 1, "#706659");
+      pxSet(g, bx + 1, 6, 2, 1, "#706659");
+    }
+    // Woodgrain streaks
+    for (let gx = 12; gx < PW; gx += 23) {
+      pxSet(g, gx, 3, 9, 1, "#1e110c");
+      pxSet(g, gx + 4, 5, 7, 1, "#3b2318");
+    }
+
+    // Left & right dark-fantasy stone pilasters
+    for (let py = 9; py < 138; py += 12) {
+      pxBevelBox(g, 0, py, 7, 12, "#241b22", "#3d2d34", "#120d12", "#0b080c");
+      pxBevelBox(g, PW - 7, py, 7, 12, "#241b22", "#3d2d34", "#120d12", "#0b080c");
+    }
+
+    // Hanging iron chains from ceiling beam
+    const drawChain = (cx, len) => {
+      for (let cy = 9; cy < 9 + len; cy += 3) {
+        pxSet(g, cx, cy, 2, 2, "#393d47");
+        pxSet(g, cx, cy, 1, 1, "#6b7280");
+      }
+    };
+    drawChain(38, 18);
+    drawChain(148, 14);
+    drawChain(277, 22);
+
+    // 4. Cobblestone Workshop Floor (138..180)
+    pxSet(g, 0, 138, PW, 42, "#130e12");
+    pxSet(g, 0, 138, PW, 1, "#57392a"); // warm rim along wall base
+    const tiers = [
+      { y: 139, h: 7, w: 18, shades: ["#261d22", "#2f2226", "#1f171c"] },
+      { y: 147, h: 9, w: 22, shades: ["#21191e", "#2a2024", "#1b1419"] },
+      { y: 157, h: 10, w: 28, shades: ["#1b151a", "#241b20", "#161116"] },
+      { y: 168, h: 12, w: 34, shades: ["#161115", "#1d161b", "#110d11"] },
+    ];
+    tiers.forEach((tier, ti) => {
+      const offX = (ti % 2) * Math.floor(tier.w * 0.5);
+      for (let x = -tier.w; x < PW + tier.w; x += tier.w) {
+        const px = x + offX;
+        const n = hash2(x, ti * 31);
+        const base = tier.shades[Math.floor(n * tier.shades.length)];
+        const warmFloor = px + tier.w * 0.5 > 50 && px + tier.w * 0.5 < 175 && ti < 2;
+        pxSet(g, px + 1, tier.y, tier.w - 2, tier.h, base);
+        pxSet(g, px + 1, tier.y, tier.w - 2, 1, warmFloor ? "#6b3e26" : "#382b33");
+      }
+    });
+
+    // 5. Left Timber Wall Shelf with Ingots, Ember Jar & Crucible (x=9..48, y=38..66)
+    pxSet(g, 9, 58, 39, 3, "#4d2f1e");
+    pxSet(g, 9, 58, 39, 1, "#7c4c30");
+    pxSet(g, 13, 61, 3, 6, "#25272e");
+    pxSet(g, 41, 61, 3, 6, "#25272e");
+    // Stacked golden bronze & steel ingots
+    pxBevelBox(g, 12, 53, 12, 5, "#b7853b", "#ffd166", "#6b471b", "#140d09");
+    pxBevelBox(g, 14, 48, 10, 5, "#d49a45", "#ffe28a", "#7c5320", "#140d09");
+    pxBevelBox(g, 25, 53, 10, 5, "#646d7a", "#9aa5b5", "#383e47", "#140d09");
+    // Glowing ember lantern on shelf
+    pxSet(g, 37, 46, 8, 12, "#1c1f26");
+    pxSet(g, 38, 48, 6, 8, "#ff7b25");
+    pxSet(g, 39, 50, 4, 4, "#ffe066");
+    pxSet(g, 39, 44, 4, 2, "#805a2b");
+
+    // 6. Central Wall Tool Rack (x=123..188, y=28..72 -> world 369..564, 84..216)
+    pxBevelBox(g, 123, 30, 65, 5, "#45291a", "#6e4229", "#24140c", "#110a08");
+    // Pegs
+    [129, 141, 154, 168, 180].forEach((px) => pxSet(g, px, 32, 2, 2, "#a8793e"));
+
+    // Tool 1: Heavy Forging Hammer (x=127..134)
+    pxSet(g, 129, 35, 2, 21, "#7c4c2b");
+    pxSet(g, 129, 35, 1, 21, "#a66c41");
+    pxBevelBox(g, 125, 51, 10, 6, "#58606d", "#9aa4b2", "#2d323a", "#110e12");
+
+    // Tool 2: Crucible Tongs (x=139..145)
+    pxSet(g, 140, 35, 1, 18, "#58606d");
+    pxSet(g, 143, 35, 1, 18, "#58606d");
+    pxSet(g, 141, 41, 2, 2, "#b7853b"); // brass pivot
+    pxSet(g, 139, 53, 2, 5, "#788292");
+    pxSet(g, 143, 53, 2, 5, "#788292");
+
+    // Tool 3: Broadsword Blank (x=151..159)
+    pxSet(g, 154, 34, 2, 4, "#b7853b"); // pommel
+    pxSet(g, 154, 38, 2, 6, "#5e2b20"); // grip
+    pxSet(g, 150, 44, 10, 2, "#9c7036"); // crossguard
+    pxSet(g, 153, 46, 4, 20, "#6d7787"); // blade
+    pxSet(g, 154, 46, 1, 19, "#aab6c7"); // edge shine
+    pxSet(g, 154, 66, 2, 3, "#8a95a6"); // tip
+
+    // Tool 4: Metal Rasp / File (x=167..171)
+    pxSet(g, 168, 35, 2, 5, "#7c4c2b");
+    pxSet(g, 167, 40, 4, 18, "#4c535e");
+    for (let fy = 42; fy < 56; fy += 2) {
+      pxSet(g, 168, fy, 2, 1, "#7c8594");
+    }
+
+    // Tool 5: Golden-Trimmed Horseshoe (x=177..185)
+    pxSet(g, 178, 36, 6, 2, "#8f6735");
+    pxSet(g, 177, 38, 2, 7, "#6e7685");
+    pxSet(g, 183, 38, 2, 7, "#6e7685");
+    pxSet(g, 178, 44, 2, 2, "#d49a45");
+    pxSet(g, 182, 44, 2, 2, "#d49a45");
+
+    // 7. Right-Side Hanging Axe Head & Hook (x=274..304, y=75..94)
+    pxSet(g, 274, 76, 30, 3, "#3b2317");
+    pxSet(g, 279, 79, 2, 14, "#6e4326");
+    pxBevelBox(g, 276, 86, 8, 7, "#5e6775", "#9da8b8", "#2e333c", "#100c10");
+
+    // 8. Dark-Fantasy Stone Furnace & Chimney (x=55..116, y=9..141)
+    // Stepped brick chimney hood
+    for (let cy = 9; cy < 80; cy += 6) {
+      const t = (cy - 9) / 71;
+      const hw = Math.round(19 + t * 11);
+      const lx = 86 - hw;
+      const rw = hw * 2;
+      pxBevelBox(g, lx, cy, rw, 6, "#2c2227", "#483538", "#171115", "#0d090d");
+      // Alternating mortar joint
+      const mx = lx + ((cy / 6) % 2 === 0 ? Math.round(rw * 0.35) : Math.round(rw * 0.62));
+      pxSet(g, mx, cy + 1, 1, 4, "#0d090d");
+    }
+    // Iron chimney strap & brass rivets
+    pxSet(g, 63, 33, 46, 3, "#1f222a");
+    pxSet(g, 66, 34, 2, 1, "#d49a45");
+    pxSet(g, 103, 34, 2, 1, "#d49a45");
+    pxSet(g, 58, 63, 56, 3, "#1f222a");
+    pxSet(g, 61, 64, 2, 1, "#d49a45");
+    pxSet(g, 108, 64, 2, 1, "#d49a45");
+
+    // Stone furnace main body
+    pxBevelBox(g, 55, 80, 62, 61, "#302429", "#5c3d34", "#181115", "#0d090d");
+    // Individual carved stone blocks on furnace shoulders
+    pxBevelBox(g, 56, 81, 18, 9, "#37292e", "#634136", "#1d1519", "#0e0a0e");
+    pxBevelBox(g, 98, 81, 18, 9, "#37292e", "#634136", "#1d1519", "#0e0a0e");
+    pxBevelBox(g, 74, 81, 24, 9, "#3d2d31", "#70493a", "#21171b", "#0e0a0e");
+
+    // Arch keystone surround
+    pxSet(g, 61, 89, 50, 36, "#140e12");
+    pxSet(g, 63, 91, 46, 32, "#0d080b");
+    // Carved arch shoulder bevels
+    pxSet(g, 61, 89, 50, 2, "#7c4c33");
+    pxSet(g, 61, 89, 2, 36, "#5c3728");
+    pxSet(g, 109, 89, 2, 36, "#5c3728");
+
+    // Iron furnace apron & ash pit beneath fire arch
+    pxSet(g, 63, 123, 46, 3, "#242730");
+    pxSet(g, 63, 123, 46, 1, "#82553a");
+    pxSet(g, 70, 128, 32, 10, "#120c10");
+    for (let vx = 73; vx < 100; vx += 4) {
+      pxSet(g, vx, 129, 2, 8, "#252830");
+    }
+
+    // Small iron coal scuttle beside furnace (x=47..55, y=132..143)
+    pxBevelBox(g, 46, 134, 9, 8, "#262932", "#4b5263", "#15171d", "#0b090c");
+    pxSet(g, 47, 132, 7, 2, "#ff6b1a");
+    pxSet(g, 49, 131, 3, 2, "#ffd166");
+
+    // 9. Wall Sconce Brackets (actual flames animated live)
+    const drawSconceBase = (sx, sy) => {
+      pxSet(g, sx - 2, sy + 2, 5, 2, "#242730");
+      pxSet(g, sx - 1, sy, 3, 8, "#353a47");
+      pxSet(g, sx - 2, sy, 5, 2, "#704c2b");
+    };
+    drawSconceBase(16, 26);
+    drawSconceBase(270, 29);
+
+    bgPixelCanvas = off;
+  }
+
+  function drawWorkshopWallBackdrop(w, h) {
+    // Seamless dark-fantasy stone brick backdrop for margins outside 16:9 world
+    ctx.fillStyle = "#0e0a0e";
+    ctx.fillRect(0, 0, w, h);
+
+    const brickH = 30;
+    const brickW = 60;
+    for (let row = 0; row * brickH < h; row++) {
+      const y = row * brickH;
+      const offset = (row % 2) * 30;
+      for (let col = -1; col * brickW < w + brickW; col++) {
+        const x = col * brickW + offset;
+        const n = hash2(col + row * 13, row);
+        ctx.fillStyle = n > 0.6 ? "#1b141a" : n > 0.28 ? "#171116" : "#130e13";
+        ctx.fillRect(x + 2, y + 2, brickW - 4, brickH - 4);
+        ctx.fillStyle = "rgba(255, 165, 95, 0.04)";
+        ctx.fillRect(x + 2, y + 2, brickW - 4, 2);
+      }
+    }
+
+    // Warm radial center glow behind the workshop stage
+    const aura = ctx.createRadialGradient(w * 0.35, h * 0.55, 20, w * 0.45, h * 0.52, Math.max(w, h) * 0.72);
+    aura.addColorStop(0, "rgba(255, 122, 36, 0.16)");
+    aura.addColorStop(0.5, "rgba(180, 65, 20, 0.07)");
+    aura.addColorStop(1, "rgba(0, 0, 0, 0.45)");
+    ctx.fillStyle = aura;
+    ctx.fillRect(0, 0, w, h);
   }
 
   function drawFloorAndBench() {
-    // Timber ceiling beam & hanging tools
-    ctx.fillStyle = "#2b1f1a";
-    ctx.fillRect(0, 0, WORLD_W, 28);
-    ctx.fillStyle = "#19110e";
-    ctx.fillRect(0, 28, WORLD_W, 4);
-
-    // Hanging tongs silhouette on wall
+    if (!bgPixelCanvas) {
+      buildPixelWorkshopBackground();
+    }
     ctx.save();
-    ctx.strokeStyle = "#4d444b";
-    ctx.lineWidth = 4;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(510, 62);
-    ctx.lineTo(500, 128);
-    ctx.moveTo(516, 62);
-    ctx.lineTo(526, 128);
-    ctx.stroke();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(bgPixelCanvas, 0, 0, WORLD_W, WORLD_H);
     ctx.restore();
+  }
 
-    // Stone floor
-    const floorGrad = ctx.createLinearGradient(0, 415, 0, WORLD_H);
-    floorGrad.addColorStop(0, "#292225");
-    floorGrad.addColorStop(1, "#141013");
-    ctx.fillStyle = floorGrad;
-    ctx.fillRect(0, 415, WORLD_W, WORLD_H - 415);
+  function drawPixelTorch(px, py) {
+    // Flickering pixel-art sconce flame at virtual pixel coordinates (px, py)
+    const tick = Math.floor(state.elapsed * 10 + px);
+    const sway = (tick % 3) - 1;
+    const hBonus = tick % 2;
 
-    ctx.fillStyle = "rgba(255, 165, 80, 0.08)";
-    ctx.fillRect(0, 415, WORLD_W, 3);
+    // Warm golden-orange halo
+    const wx = px * PX;
+    const wy = py * PX;
+    const halo = ctx.createRadialGradient(wx, wy, 4, wx, wy, 78 + (tick % 3) * 5);
+    halo.addColorStop(0, "rgba(255, 188, 66, 0.34)");
+    halo.addColorStop(0.5, "rgba(255, 102, 28, 0.12)");
+    halo.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = halo;
+    ctx.fillRect(wx - 90, wy - 90, 180, 180);
+
+    // Snapped pixel flame blocks
+    const p = (dx, dy, pw, ph, col) => {
+      ctx.fillStyle = col;
+      ctx.fillRect((px + dx) * PX, (py + dy) * PX, pw * PX, ph * PX);
+    };
+    p(-2, -3 - hBonus, 5, 4 + hBonus, "#e8451e");
+    p(-1, -5 - hBonus, 3, 3, "#ff8b26");
+    p(sway, -7 - hBonus, 1, 2, "#ffae38");
+    p(-1, -2, 3, 2, "#ffd166");
+    p(0, -1, 1, 1, "#fff6bd");
   }
 
   function drawHearthAndFire() {
-    // Warm hearth radial glow
-    const glowRadius = 210 + state.hearthHeat * 110 + Math.sin(state.elapsed * 9) * 8;
-    const glow = ctx.createRadialGradient(255, 330, 18, 255, 330, glowRadius);
-    glow.addColorStop(0, `rgba(255, 145, 45, ${0.35 + state.hearthHeat * 0.35})`);
-    glow.addColorStop(0.55, "rgba(220, 75, 20, 0.14)");
+    // Animated wall sconces
+    drawPixelTorch(16, 25);
+    drawPixelTorch(270, 28);
+
+    // Warm furnace radial glow pulsing with hearthHeat
+    const glowRadius = 240 + state.hearthHeat * 125 + Math.sin(state.elapsed * 9) * 10;
+    const glow = ctx.createRadialGradient(258, 330, 16, 258, 330, glowRadius);
+    glow.addColorStop(0, `rgba(255, 155, 48, ${0.38 + state.hearthHeat * 0.36})`);
+    glow.addColorStop(0.45, "rgba(235, 88, 22, 0.18)");
     glow.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = glow;
-    ctx.fillRect(20, 110, 500, 380);
+    ctx.fillRect(0, 80, 560, 440);
 
-    // Brick Chimney Hood
-    ctx.fillStyle = "#362b2c";
-    ctx.beginPath();
-    ctx.moveTo(195, 28);
-    ctx.lineTo(318, 28);
-    ctx.lineTo(342, 240);
-    ctx.lineTo(170, 240);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = "#4d3e3f";
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    // Pixel-art glowing coal bed inside furnace arch (world 189..324, 345..369)
+    const p = (vx, vy, vw, vh, col) => {
+      ctx.fillStyle = col;
+      ctx.fillRect(vx * PX, vy * PX, vw * PX, vh * PX);
+    };
+    const tick = Math.floor(state.elapsed * 12);
 
-    // Stone Forge Base
-    roundRect(ctx, 165, 240, 185, 185, 10, "#3b2f31", "#574648", 2);
-
-    // Fire Arch Pit
-    ctx.fillStyle = "#171113";
-    ctx.beginPath();
-    ctx.roundRect(188, 268, 138, 100, [48, 48, 10, 10]);
-    ctx.fill();
-
-    // Glowing coal bed
-    const flicker = Math.sin(state.elapsed * 14) * 0.08 + state.hearthHeat * 0.55;
-    for (let i = 0; i < 7; i++) {
-      const cx = 206 + i * 17;
-      const cy = 352 + (i % 2) * 5;
-      ctx.fillStyle = i % 2 === 0 ? `rgba(255, 115, 30, ${0.65 + flicker})` : `rgba(255, 195, 65, ${0.55 + flicker})`;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 11, 0, Math.PI * 2);
-      ctx.fill();
+    // Ash & ember base bed
+    p(64, 117, 44, 6, "#4d1410");
+    for (let i = 0; i < 11; i++) {
+      const cx = 64 + i * 4;
+      const hot = (i + tick) % 3 === 0;
+      const bright = (i + tick) % 4 === 1;
+      p(cx, 118 + (i % 2), 3, 3, hot ? "#ff6b1a" : "#b82a14");
+      if (bright || state.hearthHeat > 0.55) {
+        p(cx + 1, 117 + (i % 2), 2, 2, state.hearthHeat > 0.7 ? "#fff2a6" : "#ffd166");
+      }
     }
 
-    // Animated Flames
-    const flameScale = 0.65 + state.hearthHeat * 0.75;
-    for (let i = 0; i < 5; i++) {
-      const fx = 212 + i * 22;
-      const sway = Math.sin(state.elapsed * 11 + i * 1.4) * 6;
-      const fh = (36 + (i % 2) * 14) * flameScale;
+    // Animated pixel-art fire tongues
+    const flameLevel = 0.65 + state.hearthHeat * 0.9;
+    const columns = 9;
+    for (let i = 0; i < columns; i++) {
+      const fx = 66 + i * 4.6;
+      const wave = Math.sin(state.elapsed * 12 + i * 1.5);
+      const sway = Math.round(wave * 1.4);
+      const fh = Math.max(5, Math.round((7 + ((i * 3) % 5) + wave * 2.2) * flameLevel));
 
-      ctx.fillStyle = i % 2 === 0 ? "rgba(255, 110, 28, 0.88)" : "rgba(255, 200, 72, 0.9)";
-      ctx.beginPath();
-      ctx.moveTo(fx - 13, 354);
-      ctx.quadraticCurveTo(fx - 8 + sway, 354 - fh * 0.6, fx + sway, 354 - fh);
-      ctx.quadraticCurveTo(fx + 10 + sway, 354 - fh * 0.55, fx + 13, 354);
-      ctx.closePath();
-      ctx.fill();
+      // Outer crimson-orange tongue
+      p(Math.round(fx) - 1, 118 - fh, 4, fh, "#e8451e");
+      p(Math.round(fx + sway), 118 - fh - 2, 2, 3, "#ff6b1a");
+      // Mid fiery orange body
+      const midH = Math.max(3, Math.round(fh * 0.72));
+      p(Math.round(fx), 118 - midH, 2, midH, "#ff9924");
+      // Golden core
+      const coreH = Math.max(2, Math.round(fh * 0.44));
+      p(Math.round(fx), 118 - coreH, 2, coreH, "#ffd866");
+      if (state.hearthHeat > 0.5 && i % 2 === 0) {
+        p(Math.round(fx), 117 - Math.max(1, Math.round(coreH * 0.5)), 1, 2, "#fff7cc");
+      }
     }
 
-    // Ambient rising embers inside hearth
+    // Ambient pixel-art embers (hearth + workshop air)
     for (const e of state.ambientEmbers) {
-      ctx.fillStyle = `rgba(255, 190, 70, ${e.alpha})`;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.size, 0, Math.PI * 2);
-      ctx.fill();
+      const flicker = 0.55 + 0.45 * Math.sin(state.elapsed * 9 + e.phase);
+      const heightFade = e.inAir ? 1 : Math.max(0, Math.min(1, (e.y - 210) / 65));
+      ctx.save();
+      ctx.globalAlpha = e.alpha * flicker * heightFade * (e.inAir ? 0.85 : 1);
+      ctx.fillStyle = e.tone;
+      const sx = Math.round(e.x / PX) * PX;
+      const sy = Math.round(e.y / PX) * PX;
+      ctx.fillRect(sx, sy, e.size, e.size);
+      ctx.restore();
     }
 
-    // Heat Pipe connecting hearth to anvil block
-    ctx.fillStyle = "#2b2427";
-    ctx.fillRect(324, 344, 72, 16);
-    ctx.fillStyle = `rgba(255, 120, 35, ${0.22 + state.hearthHeat * 0.4})`;
-    ctx.fillRect(326, 348, 68, 8);
+    // Pixel-art heat pipe connecting furnace to anvil
+    p(108, 115, 24, 5, "#232630");
+    p(108, 115, 24, 1, "#4e5566");
+    ctx.fillStyle = `rgba(255, 136, 36, ${0.28 + state.hearthHeat * 0.5})`;
+    ctx.fillRect(109 * PX, 116 * PX + 1, 22 * PX, 2 * PX);
   }
 
   function drawBellows() {
@@ -1490,9 +1767,17 @@
       ctx.save();
       ctx.globalAlpha = p.kind === "steam" ? alpha * 0.45 : alpha;
       ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-      ctx.fill();
+      if (p.kind === "spark") {
+        // Crisp pixel-art spark block
+        const sx = Math.round(p.x / PX) * PX;
+        const sy = Math.round(p.y / PX) * PX;
+        const sz = p.size > 3.2 ? PX * 2 : PX;
+        ctx.fillRect(sx, sy, sz, sz);
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 

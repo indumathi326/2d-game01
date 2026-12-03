@@ -282,6 +282,8 @@ body {
   height: 100%;
   cursor: pointer;
   touch-action: none;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 
 /* Beginner-Friendly Coach Pill */
