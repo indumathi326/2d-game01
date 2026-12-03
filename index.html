@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ember Pyrometer — Blocksmith Workshop</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="workshop-shell">
+    <!-- Top Compact Workshop HUD -->
+    <header class="hud-bar" aria-label="Workshop Status">
+      <div class="brand-cluster">
+        <span class="brand-emblem" aria-hidden="true">🔥</span>
+        <div class="brand-text">
+          <h1>Ember Pyrometer</h1>
+          <span class="subtitle">Blocksmith Workshop</span>
+        </div>
+      </div>
+
+      <div class="hud-stats">
+        <div class="stat-pill" title="Current Score">
+          <span class="stat-label">Score</span>
+          <strong id="hud-score" class="stat-value">0</strong>
+        </div>
+        <div class="stat-pill" title="Forged Streak">
+          <span class="stat-label">Combo</span>
+          <strong id="hud-combo" class="stat-value">x1</strong>
+        </div>
+        <div class="stat-pill" id="timer-pill" title="Shift Time Remaining">
+          <span class="stat-label" id="timer-label">Shift</span>
+          <strong id="hud-timer" class="stat-value">90s</strong>
+        </div>
+        <div class="stat-pill" title="Forged Pieces">
+          <span class="stat-label">Forged</span>
+          <strong id="hud-forged" class="stat-value">0</strong>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button id="btn-sound" class="icon-btn" type="button" aria-label="Toggle Sound" title="Toggle Sound (M)">
+          🔊
+        </button>
+        <button id="btn-help" class="icon-btn" type="button" aria-label="How to Play" title="How to Play (H)">
+          ?
+        </button>
+        <button id="btn-restart" class="icon-btn" type="button" aria-label="Restart Shift" title="New Shift">
+          ↻
+        </button>
+      </div>
+    </header>
+
+    <!-- Current Order Banner -->
+    <section class="order-strip" aria-label="Active Blueprint Order">
+      <div class="order-item">
+        <span class="order-badge" id="order-metal-badge">IRON</span>
+        <div class="order-details">
+          <strong id="order-name">Iron Ingot</strong>
+          <span id="order-hint" class="order-hint">Pump bellows into the green zone, then hammer!</span>
+        </div>
+      </div>
+
+      <div class="order-metrics">
+        <div class="metric-box">
+          <span class="metric-label">Target Temp</span>
+          <strong id="order-target-temp" class="metric-value">700°C – 900°C</strong>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Strikes</span>
+          <strong id="order-strikes" class="metric-value">0 / 4</strong>
+        </div>
+        <div class="metric-box quality-box">
+          <span class="metric-label">Quality</span>
+          <div class="quality-track" aria-label="Ingot Quality">
+            <div id="quality-fill" class="quality-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Interactive Canvas Stage -->
+    <main class="canvas-stage">
+      <canvas id="workshop-canvas" aria-label="Blocksmith Workshop Canvas"></canvas>
+
+      <!-- Beginner-Friendly Live Step Coach -->
+      <div id="coach-pill" class="coach-pill" role="status" aria-live="polite">
+        Hold <strong>Bellows</strong> to heat the block!
+      </div>
+
+      <!-- Start / Mode Select Overlay -->
+      <div id="overlay-start" class="overlay-card active" role="dialog" aria-modal="true" aria-labelledby="start-title">
+        <div class="overlay-header">
+          <span class="overlay-kicker">Welcome to the Forge</span>
+          <h2 id="start-title">Ember Pyrometer</h2>
+          <p class="overlay-desc">
+            Read the brass pyrometer, keep each metal block inside its sweet-spot temperature, and forge masterwork pieces!
+          </p>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <span class="step-num">1</span>
+            <h3>Heat with Bellows</h3>
+            <p>Hold <strong>Bellows</strong> (or <code>W</code> / <code>↑</code>) until the pyrometer needle enters the <strong>green target zone</strong>.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">2</span>
+            <h3>Hammer on Anvil</h3>
+            <p>Tap <strong>Hammer</strong> (or <code>Space</code>) while in the zone. Striking too cold or too hot lowers quality!</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">3</span>
+            <h3>Quench to Finish</h3>
+            <p>Once all strikes are done, hit <strong>Quench</strong> (or <code>Q</code>) to cool &amp; seal the block. Quench early to cool an overheat!</p>
+          </div>
+        </div>
+
+        <div class="mode-buttons">
+          <button id="btn-play-shift" class="primary-btn" type="button">
+            🔥 Start 90s Shift
+          </button>
+          <button id="btn-play-zen" class="secondary-btn" type="button">
+            ⚒️ Free Forge (No Timer)
+          </button>
+        </div>
+        <p class="best-score-line">Best Shift Score: <strong id="best-score-display">0</strong></p>
+      </div>
+
+      <!-- Help Overlay -->
+      <div id="overlay-help" class="overlay-card" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="overlay-header">
+          <h2 id="help-title">Blocksmith Field Guide</h2>
+          <p class="overlay-desc">Quick tips for mastering the Ember Pyrometer:</p>
+        </div>
+        <ul class="help-list">
+          <li><strong>Pyrometer Sweet Spot:</strong> Every metal has its own forging temperature window shown in bright emerald green on the pyrometer dial.</li>
+          <li><strong>Cooling Physics:</strong> Each hammer strike transfers heat into the anvil and cools the block slightly—pump the bellows between hits!</li>
+          <li><strong>Rescue Overheats:</strong> If the needle climbs into the red zone, pause pumping or tap <strong>Quench</strong> mid-forge to drop temperature safely.</li>
+          <li><strong>Controls:</strong> Click/tap directly on the <em>Bellows</em>, <em>Anvil</em>, or <em>Quench Barrel</em> in the scene, use the buttons below, or press <code>W</code> / <code>Space</code> / <code>Q</code>.</li>
+        </ul>
+        <div class="mode-buttons">
+          <button id="btn-close-help" class="primary-btn" type="button">Back to Workshop</button>
+        </div>
+      </div>
+
+      <!-- End of Shift Summary Overlay -->
+      <div id="overlay-gameover" class="overlay-card" role="dialog" aria-modal="true" aria-labelledby="end-title">
+        <div class="overlay-header">
+          <span class="overlay-kicker">Shift Complete</span>
+          <h2 id="end-title">The Forge Rests</h2>
+        </div>
+        <div class="summary-grid">
+          <div class="summary-stat">
+            <span>Final Score</span>
+            <strong id="end-score">0</strong>
+          </div>
+          <div class="summary-stat">
+            <span>Blocks Forged</span>
+            <strong id="end-forged">0</strong>
+          </div>
+          <div class="summary-stat">
+            <span>Perfect Hits</span>
+            <strong id="end-perfect">0</strong>
+          </div>
+          <div class="summary-stat">
+            <span>Best Score</span>
+            <strong id="end-best">0</strong>
+          </div>
+        </div>
+        <div class="mode-buttons">
+          <button id="btn-retry-shift" class="primary-btn" type="button">🔥 Play Another Shift</button>
+          <button id="btn-switch-zen" class="secondary-btn" type="button">⚒️ Try Free Forge</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Tactile Workshop Controls -->
+    <footer class="control-deck" aria-label="Workshop Controls">
+      <button id="btn-bellows" class="action-btn btn-bellows" type="button">
+        <span class="btn-icon" aria-hidden="true">💨</span>
+        <span class="btn-copy">
+          <strong>Pump Bellows</strong>
+          <small>Hold · W / ↑</small>
+        </span>
+      </button>
+
+      <button id="btn-hammer" class="action-btn btn-hammer" type="button">
+        <span class="btn-icon" aria-hidden="true">🔨</span>
+        <span class="btn-copy">
+          <strong>Hammer Strike</strong>
+          <small>Tap · Space</small>
+        </span>
+      </button>
+
+      <button id="btn-quench" class="action-btn btn-quench" type="button">
+        <span class="btn-icon" aria-hidden="true">💧</span>
+        <span class="btn-copy">
+          <strong id="quench-btn-title">Quench / Cool</strong>
+          <small id="quench-btn-sub">Tap · Q</small>
+        </span>
+      </button>
+    </footer>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
