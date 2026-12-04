@@ -14,7 +14,18 @@
     anvil: { x: 344, y: 245, w: 241, h: 215 },
     quench: { x: 730, y: 295, w: 185, h: 185 },
     pyrometer: { x: 700, y: 155, r: 105 },
+    matcher: { x: 596, y: 258, w: 126, h: 134 },
   };
+
+  // Selectable filament colours for the pyrometer colour-matching system
+  const FILAMENT_COLOURS = [
+    { id: "ember", name: "Ember", glow: "#ff5722", core: "#ffb347", key: "5" },
+    { id: "gold", name: "Gold", glow: "#eab308", core: "#fef08a", key: "6" },
+    { id: "emerald", name: "Emerald", glow: "#10b981", core: "#86efac", key: "7" },
+    { id: "cyan", name: "Cyan", glow: "#0ea5e9", core: "#bae6fd", key: "8" },
+    { id: "violet", name: "Violet", glow: "#9333ea", core: "#e9d5ff", key: "9" },
+    { id: "crimson", name: "Crimson", glow: "#e11d48", core: "#fda4af", key: "0" },
+  ];
 
   // Forging orders ordered roughly from beginner-friendly to advanced
   const ORDERS = [
@@ -298,6 +309,36 @@
       osc.start(now);
       osc.stop(now + 0.075);
     }
+
+    playMatch(correct) {
+      const ac = this.ensure();
+      if (!ac) return;
+      const now = ac.currentTime;
+      if (correct) {
+        [587.33, 880].forEach((freq, i) => {
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, now + i * 0.06);
+          g.gain.setValueAtTime(0.09, now + i * 0.06);
+          g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.24);
+          osc.connect(g).connect(ac.destination);
+          osc.start(now + i * 0.06);
+          osc.stop(now + i * 0.06 + 0.26);
+        });
+      } else {
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(175, now);
+        osc.frequency.exponentialRampToValueAtTime(110, now + 0.18);
+        g.gain.setValueAtTime(0.09, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+        osc.connect(g).connect(ac.destination);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      }
+    }
   }
 
   const sfx = new SoundEngine();
@@ -339,6 +380,17 @@
     cinderNode: 0.45, // 0..1 lower kiln zone / cinder heat floor & draft
     damperNode: 0.45, // 0..1 upper kiln zone / flue vent & cooling rate
     nodeAudioCooldown: 0,
+    filamentMatch: {
+      targetIndex: 0,
+      target: FILAMENT_COLOURS[0],
+      streak: 0,
+      matchesTotal: 0,
+      feedbackKind: null, // "correct" | "wrong" | null
+      feedbackTime: 0,
+      selectedIndex: -1,
+      pendingNext: false,
+      ringPulse: 0,
+    },
     hammerAnim: 0, // 0..1 swing timer
     quenchAnim: 0,
     shakeTime: 0,
@@ -472,6 +524,14 @@
     state.cinderNode = 0.45;
     state.damperNode = 0.45;
     state.nodeAudioCooldown = 0;
+    state.filamentMatch.streak = 0;
+    state.filamentMatch.matchesTotal = 0;
+    state.filamentMatch.feedbackKind = null;
+    state.filamentMatch.feedbackTime = 0;
+    state.filamentMatch.selectedIndex = -1;
+    state.filamentMatch.pendingNext = false;
+    state.filamentMatch.ringPulse = 0;
+    rollNextFilamentColour(true);
     eHeldStation = null;
     state.heldKeys.clear();
     state.player.x = 372;
@@ -586,6 +646,102 @@
       state.nodeAudioCooldown = 0.07;
     }
     updateHUD();
+  }
+
+  function rollNextFilamentColour(initial = false) {
+    const fm = state.filamentMatch;
+    let nextIdx = Math.floor(Math.random() * FILAMENT_COLOURS.length);
+    if (!initial && FILAMENT_COLOURS.length > 1 && nextIdx === fm.targetIndex) {
+      nextIdx = (nextIdx + 1 + Math.floor(Math.random() * (FILAMENT_COLOURS.length - 1))) % FILAMENT_COLOURS.length;
+    }
+    fm.targetIndex = nextIdx;
+    fm.target = FILAMENT_COLOURS[nextIdx];
+    fm.selectedIndex = -1;
+  }
+
+  function getFilamentSwatches() {
+    const m = STATIONS.matcher;
+    const sw = 32;
+    const sh = 34;
+    const gapX = 7;
+    const gapY = 7;
+    const startX = m.x + 8;
+    const startY = m.y + 25;
+    return FILAMENT_COLOURS.map((colour, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      return {
+        index: idx,
+        colour,
+        x: startX + col * (sw + gapX),
+        y: startY + row * (sh + gapY),
+        w: sw,
+        h: sh,
+      };
+    });
+  }
+
+  function selectFilamentColour(index) {
+    if (state.phase !== "playing") return;
+    if (index < 0 || index >= FILAMENT_COLOURS.length) return;
+
+    const fm = state.filamentMatch;
+    if (fm.pendingNext) return; // wait briefly during correct match flash
+
+    const swatches = getFilamentSwatches();
+    const sw = swatches[index];
+    const cx = sw.x + sw.w * 0.5;
+    const cy = sw.y + sw.h * 0.5;
+    const p = STATIONS.pyrometer;
+
+    fm.selectedIndex = index;
+
+    if (index === fm.targetIndex) {
+      fm.streak += 1;
+      fm.matchesTotal += 1;
+      fm.feedbackKind = "correct";
+      fm.feedbackTime = 0.6;
+      fm.pendingNext = true;
+      fm.ringPulse = 1;
+
+      const pts = 50 + Math.min(5, fm.streak - 1) * 25;
+      state.score += pts;
+      state.quality = Math.min(100, state.quality + 6);
+
+      // Gentle temperature stabilization nudge toward active order's sweet spot center
+      const mid = (state.order.minTemp + state.order.maxTemp) * 0.5;
+      state.temp += (mid - state.temp) * 0.14;
+
+      if (state.mode === "shift" && fm.streak % 3 === 0) {
+        state.timeLeft = Math.min(99, state.timeLeft + 3);
+        spawnFloatingText(p.x, p.y - p.r - 32, "+3s Match Streak!", "#81e6d9");
+      }
+
+      if (state.score > state.bestScore) {
+        state.bestScore = state.score;
+        saveBestScore(state.bestScore);
+      }
+
+      spawnSparks(p.x, p.y, 14, sw.colour.core, "#38d399");
+      spawnSparks(cx, cy, 10, sw.colour.core, "#38d399");
+      spawnFloatingText(p.x, p.y - p.r - 12, `MATCH! +${pts}`, "#38d399");
+      sfx.playMatch(true);
+    } else {
+      fm.streak = 0;
+      fm.feedbackKind = "wrong";
+      fm.feedbackTime = 0.55;
+      state.quality = Math.max(10, state.quality - 6);
+
+      spawnSparks(cx, cy, 10, "#ff5252", "#ff8a80");
+      spawnFloatingText(cx, mTopLabelY(), "WRONG COLOUR!", "#ff6b6b");
+      triggerShake(0.14, 4);
+      sfx.playMatch(false);
+    }
+    updateHUD();
+  }
+
+  function mTopLabelY() {
+    return STATIONS.matcher.y - 10;
   }
 
   // Player Actions
@@ -869,6 +1025,22 @@
     }
     if (state.shakeTime > 0) {
       state.shakeTime = Math.max(0, state.shakeTime - dt);
+    }
+
+    const fm = state.filamentMatch;
+    if (fm.feedbackTime > 0) {
+      fm.feedbackTime = Math.max(0, fm.feedbackTime - dt);
+      if (fm.feedbackTime <= 0) {
+        if (fm.pendingNext) {
+          fm.pendingNext = false;
+          rollNextFilamentColour(false);
+        }
+        fm.feedbackKind = null;
+        fm.selectedIndex = -1;
+      }
+    }
+    if (fm.ringPulse > 0) {
+      fm.ringPulse = Math.max(0, fm.ringPulse - dt * 1.9);
     }
 
     if (state.phase !== "playing") {
@@ -1191,6 +1363,7 @@
     drawAnvilAndWorkpiece();
     drawQuenchBarrel();
     drawEmberPyrometer();
+    drawFilamentMatcher();
     drawHammer();
     drawBlacksmith();
     drawParticlesAndTexts();
@@ -2237,7 +2410,62 @@
     ctx.arc(bx2, by2, 2.5, 0, Math.PI * 2);
     ctx.fill();
 
+    // Central Randomly Generated Target Filament Bulb inside the Pyrometer
+    const targetCol = state.filamentMatch.target;
+    const targetBulbR = 20;
+    const bulbAura = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, targetBulbR + 4);
+    bulbAura.addColorStop(0, targetCol.glow);
+    bulbAura.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.save();
+    ctx.globalAlpha = 0.34 + 0.14 * Math.sin(state.elapsed * 5);
+    ctx.fillStyle = bulbAura;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, targetBulbR + 4, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
+
+    ctx.fillStyle = "rgba(14, 10, 18, 0.9)";
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, targetBulbR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = targetCol.glow;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Prominent coiled target filament inside the central bulb
+    const fWave = Math.sin(state.elapsed * 6.5) * 2.5;
+    drawFilament(
+      [
+        [p.x - 14, p.y + 6],
+        [p.x - 10, p.y - 14 + fWave],
+        [p.x - 2, p.y - 14 - fWave],
+        [p.x, p.y - 2],
+        [p.x + 2, p.y + 12 + fWave],
+        [p.x + 10, p.y - 14 - fWave],
+        [p.x + 14, p.y + 6],
+      ],
+      targetCol.glow,
+      targetCol.core,
+      1.0,
+      8.5
+    );
+
+    ctx.restore();
+
+    // Match feedback ring pulse around outer pyrometer bezel
+    const fmState = state.filamentMatch;
+    if (fmState.feedbackTime > 0 && fmState.feedbackKind) {
+      const fbAlpha = Math.min(1, fmState.feedbackTime * 2);
+      const fbCol = fmState.feedbackKind === "correct" ? "#38d399" : "#ff5252";
+      ctx.save();
+      ctx.globalAlpha = fbAlpha * 0.75;
+      ctx.strokeStyle = fbCol;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + 3 + (1 - fmState.ringPulse) * 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     const trackR = p.r - 24;
 
@@ -2373,6 +2601,115 @@
       core: "#818cf8",
       active: hoveredNode === "damper" || (draggingNode && draggingNode.which === "damper"),
     });
+
+    ctx.restore();
+  }
+
+  function drawFilamentMatcher() {
+    const m = STATIONS.matcher;
+    const fm = state.filamentMatch;
+    const swatches = getFilamentSwatches();
+
+    const isCorrectFb = fm.feedbackTime > 0 && fm.feedbackKind === "correct";
+    const isWrongFb = fm.feedbackTime > 0 && fm.feedbackKind === "wrong";
+    const panelBorder = isCorrectFb ? "#38d399" : isWrongFb ? "#ff5252" : "#b7853b";
+
+    ctx.save();
+    // Brass & dark slate housing mounted under the pyrometer pedestal
+    roundRect(ctx, m.x, m.y, m.w, m.h, 10, "rgba(20, 15, 22, 0.94)", panelBorder, isCorrectFb || isWrongFb ? 2.2 : 1.5);
+
+    // Header title & streak counter
+    ctx.fillStyle = "#e1b464";
+    ctx.font = "700 9.5px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const headerLabel = fm.streak > 0 ? `FILAMENTS · x${fm.streak}` : "MATCH FILAMENT";
+    ctx.fillText(headerLabel, m.x + m.w * 0.5, m.y + 13);
+
+    // 6 selectable glowing filament colour swatches
+    for (const sw of swatches) {
+      const hovered = hoveredSwatch === sw.index;
+      const isSelected = fm.selectedIndex === sw.index && fm.feedbackTime > 0;
+      const shakeX = isSelected && isWrongFb ? Math.sin(state.elapsed * 55) * 3 : 0;
+      const sx = sw.x + shakeX;
+      const sy = sw.y;
+
+      const borderCol = isSelected && isCorrectFb
+        ? "#38d399"
+        : isSelected && isWrongFb
+        ? "#ff5252"
+        : hovered
+        ? "#fff0b8"
+        : sw.colour.glow;
+
+      const fillCol = isSelected && isCorrectFb
+        ? "rgba(22, 58, 45, 0.95)"
+        : isSelected && isWrongFb
+        ? "rgba(64, 20, 26, 0.95)"
+        : hovered
+        ? "rgba(38, 30, 44, 0.95)"
+        : "rgba(14, 11, 17, 0.95)";
+
+      roundRect(ctx, sx, sy, sw.w, sw.h, 6, fillCol, borderCol, hovered || isSelected ? 2 : 1.4);
+
+      // Glowing mini-filament inside each swatch
+      const cx = sx + sw.w * 0.5;
+      const cy = sy + sw.h * 0.5 - 1;
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.strokeStyle = sw.colour.glow;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(cx - 9, cy + 5);
+      ctx.bezierCurveTo(cx - 5, cy - 10, cx + 5, cy - 10, cx + 9, cy + 5);
+      ctx.stroke();
+
+      ctx.strokeStyle = sw.colour.core;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+
+      // Keybind hint in bottom-right corner
+      ctx.fillStyle = "rgba(246, 237, 226, 0.72)";
+      ctx.font = "700 8px 'Segoe UI', sans-serif";
+      ctx.textAlign = "right";
+      ctx.fillText(sw.colour.key, sx + sw.w - 3, sy + sw.h - 5);
+
+      // Visual checkmark or X badge during feedback
+      if (isSelected && (isCorrectFb || isWrongFb)) {
+        ctx.fillStyle = isCorrectFb ? "#38d399" : "#ff6b6b";
+        ctx.font = "900 13px 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(isCorrectFb ? "✓" : "✕", cx, cy);
+      }
+    }
+
+    // Bottom visual feedback / hover status strip
+    const stripBg = isCorrectFb
+      ? "rgba(18, 52, 38, 0.95)"
+      : isWrongFb
+      ? "rgba(62, 18, 22, 0.95)"
+      : "rgba(14, 11, 16, 0.9)";
+    const stripBorder = isCorrectFb ? "#38d399" : isWrongFb ? "#ff5252" : "#4a3a45";
+    roundRect(ctx, m.x + 8, m.y + m.h - 24, m.w - 16, 17, 5, stripBg, stripBorder, 1);
+
+    let statusTxt = "CLICK / KEYS 5-0";
+    let statusCol = "#bfb1a4";
+    if (isCorrectFb) {
+      statusTxt = "CORRECT MATCH!";
+      statusCol = "#6ee7b7";
+    } else if (isWrongFb) {
+      statusTxt = "MISMATCH! TRY AGAIN";
+      statusCol = "#fca5a5";
+    } else if (hoveredSwatch !== null && swatches[hoveredSwatch]) {
+      statusTxt = `${swatches[hoveredSwatch].colour.name.toUpperCase()} [${swatches[hoveredSwatch].colour.key}]`;
+      statusCol = swatches[hoveredSwatch].colour.core;
+    }
+
+    ctx.fillStyle = statusCol;
+    ctx.font = "700 9px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(statusTxt, m.x + m.w * 0.5, m.y + m.h - 15.5);
 
     ctx.restore();
   }
@@ -2624,8 +2961,17 @@
   let activePointerStation = null;
   let hoveredStation = null;
   let hoveredNode = null;
+  let hoveredSwatch = null;
   let draggingNode = null;
   let eHeldStation = null;
+
+  function getSwatchAtPoint(pt) {
+    const swatches = getFilamentSwatches();
+    for (const sw of swatches) {
+      if (pointInRect(pt, sw)) return sw.index;
+    }
+    return null;
+  }
 
   function getNodeAtPoint(pt) {
     const nodes = getPyrometerNodes();
@@ -2650,6 +2996,7 @@
     if (state.phase !== "playing") {
       hoveredStation = null;
       hoveredNode = null;
+      hoveredSwatch = null;
       draggingNode = null;
       canvas.style.cursor = "default";
       return;
@@ -2668,12 +3015,14 @@
     }
 
     hoveredNode = getNodeAtPoint(pt);
-    hoveredStation = hoveredNode ? null : getStationAtPoint(pt);
-    canvas.style.cursor = hoveredNode || hoveredStation ? "pointer" : "default";
+    hoveredSwatch = hoveredNode ? null : getSwatchAtPoint(pt);
+    hoveredStation = hoveredNode || hoveredSwatch !== null ? null : getStationAtPoint(pt);
+    canvas.style.cursor = hoveredNode || hoveredSwatch !== null || hoveredStation ? "pointer" : "default";
   });
 
   canvas.addEventListener("pointerleave", () => {
     hoveredStation = null;
+    hoveredSwatch = null;
     if (!draggingNode) {
       hoveredNode = null;
       canvas.style.cursor = "default";
@@ -2695,6 +3044,13 @@
       };
       hoveredNode = nodeKey;
       canvas.style.cursor = "ns-resize";
+      return;
+    }
+
+    const swIdx = getSwatchAtPoint(pt);
+    if (swIdx !== null) {
+      hoveredSwatch = swIdx;
+      selectFilamentColour(swIdx);
       return;
     }
 
@@ -2798,6 +3154,13 @@
       e.preventDefault();
       setPyrometerNode("damper", state.damperNode + 0.15);
       return;
+    } else if (k === "5" || k === "6" || k === "7" || k === "8" || k === "9" || k === "0") {
+      e.preventDefault();
+      if (!e.repeat) {
+        const keyMap = { "5": 0, "6": 1, "7": 2, "8": 3, "9": 4, "0": 5 };
+        selectFilamentColour(keyMap[k]);
+      }
+      return;
     }
 
     if (k === "f") {
@@ -2866,6 +3229,7 @@
   // Boot
   bestScoreDisplay.textContent = String(state.bestScore);
   resizeCanvas();
+  rollNextFilamentColour(true);
   pickNextOrder(true);
   requestAnimationFrame(loop);
 })();
