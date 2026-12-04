@@ -10,8 +10,8 @@
   // Station hitboxes in logical coordinates
   const STATIONS = {
     bellows: { x: 42, y: 265, w: 146, h: 175 },
-    furnace: { x: 188, y: 235, w: 164, h: 195 },
-    anvil: { x: 330, y: 245, w: 255, h: 215 },
+    furnace: { x: 188, y: 235, w: 156, h: 195 },
+    anvil: { x: 344, y: 245, w: 241, h: 215 },
     quench: { x: 730, y: 295, w: 185, h: 185 },
     pyrometer: { x: 700, y: 155, r: 105 },
   };
@@ -281,6 +281,23 @@
         osc.stop(now + i * 0.12 + 0.58);
       });
     }
+
+    playNodeAdjust(level, isDamper) {
+      const ac = this.ensure();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = isDamper ? "sine" : "triangle";
+      const baseFreq = isDamper ? 420 + level * 260 : 280 + level * 240;
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.18, now + 0.055);
+      g.gain.setValueAtTime(0.07, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+      osc.connect(g).connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + 0.075);
+    }
   }
 
   const sfx = new SoundEngine();
@@ -319,6 +336,9 @@
     furnaceStoked: false,
     furnaceBurst: 0,
     tempVelocity: 0,
+    cinderNode: 0.45, // 0..1 lower kiln zone / cinder heat floor & draft
+    damperNode: 0.45, // 0..1 upper kiln zone / flue vent & cooling rate
+    nodeAudioCooldown: 0,
     hammerAnim: 0, // 0..1 swing timer
     quenchAnim: 0,
     shakeTime: 0,
@@ -432,6 +452,8 @@
     state.quality = 100;
     state.temp = Math.max(240, state.order.minTemp - 250);
     state.needleTemp = state.temp;
+    state.tempVelocity = 0;
+    state.furnaceBurst = 0;
     updateHUD();
   }
 
@@ -447,6 +469,10 @@
     state.furnaceStoked = false;
     state.furnaceBurst = 0;
     state.tempVelocity = 0;
+    state.cinderNode = 0.45;
+    state.damperNode = 0.45;
+    state.nodeAudioCooldown = 0;
+    eHeldStation = null;
     state.heldKeys.clear();
     state.player.x = 372;
     state.player.y = 468;
@@ -478,6 +504,7 @@
     state.phase = "help";
     state.bellowsHeld = false;
     state.furnaceStoked = false;
+    eHeldStation = null;
     state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
     overlayHelp.classList.add("active");
@@ -492,6 +519,7 @@
     state.phase = "gameover";
     state.bellowsHeld = false;
     state.furnaceStoked = false;
+    eHeldStation = null;
     state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
 
@@ -508,6 +536,56 @@
 
     overlayGameover.classList.add("active");
     sfx.playShiftEnd();
+  }
+
+  function getPyrometerNodes() {
+    const p = STATIONS.pyrometer;
+    return {
+      cinder: { id: "cinder", x: p.x - 102, y: p.y + 44, r: 18, hitR: 25 },
+      damper: { id: "damper", x: p.x + 102, y: p.y + 44, r: 18, hitR: 25 },
+    };
+  }
+
+  function getKilnRegulation() {
+    const cinder = state.cinderNode;
+    const damper = state.damperNode;
+    const kilnLowTemp = Math.round(180 + cinder * 760);
+    const kilnHighTemp = Math.max(kilnLowTemp + 160, Math.round(1140 - damper * 520));
+    const heatMult = 0.72 + cinder * 0.78;
+    const coolMult = 0.38 + damper * 1.47;
+    const scorchBuffer = Math.round(damper * 65);
+    const ord = state.order;
+    const overlapMin = Math.max(ord.minTemp, kilnLowTemp);
+    const overlapMax = Math.min(ord.maxTemp, kilnHighTemp);
+    const zoneAligned = overlapMax - overlapMin >= Math.min(90, (ord.maxTemp - ord.minTemp) * 0.45);
+    return { kilnLowTemp, kilnHighTemp, heatMult, coolMult, scorchBuffer, zoneAligned };
+  }
+
+  function setPyrometerNode(which, value, silent = false) {
+    if (state.phase !== "playing") return;
+    const clamped = Math.max(0, Math.min(1, Math.round(value * 100) / 100));
+    const prev = which === "cinder" ? state.cinderNode : state.damperNode;
+    if (Math.abs(clamped - prev) < 0.005) return;
+
+    if (which === "cinder") {
+      state.cinderNode = clamped;
+    } else {
+      state.damperNode = clamped;
+    }
+
+    const nodes = getPyrometerNodes();
+    const node = nodes[which];
+    if (which === "cinder") {
+      spawnSparks(node.x, node.y, 4, "#ffe066", "#ff6b1a");
+    } else {
+      spawnSparks(node.x, node.y, 4, "#7dd3fc", "#a78bfa");
+    }
+
+    if (!silent && state.nodeAudioCooldown <= 0) {
+      sfx.playNodeAdjust(clamped, which === "damper");
+      state.nodeAudioCooldown = 0.07;
+    }
+    updateHUD();
   }
 
   // Player Actions
@@ -818,6 +896,11 @@
 
     const ord = state.order;
     const prevTemp = state.temp;
+    const kiln = getKilnRegulation();
+
+    if (state.nodeAudioCooldown > 0) {
+      state.nodeAudioCooldown = Math.max(0, state.nodeAudioCooldown - dt);
+    }
 
     if (state.furnaceBurst > 0) {
       state.furnaceBurst = Math.max(0, state.furnaceBurst - dt);
@@ -826,7 +909,7 @@
     const stoking = state.bellowsHeld || state.furnaceStoked || state.furnaceBurst > 0;
     const tempRatio = Math.max(0, Math.min(1, state.temp / 1150));
 
-    // Bellows, interactive furnace stoking & thermal physics
+    // Bellows, interactive furnace stoking & cinder-hearth kiln zone regulation
     if (stoking) {
       if (state.bellowsHeld) {
         state.bellowsSquish = Math.min(1, state.bellowsSquish + dt * 7);
@@ -836,7 +919,12 @@
       const heatTarget = Math.min(1, 0.45 + tempRatio * 0.55);
       state.hearthHeat += (heatTarget - state.hearthHeat) * Math.min(1, dt * 6);
       const boost = state.furnaceStoked || state.furnaceBurst > 0 ? 1.15 : 1.0;
-      state.temp = Math.min(1200, state.temp + ord.heatRate * boost * dt);
+      state.temp = Math.min(1200, state.temp + ord.heatRate * boost * kiln.heatMult * dt);
+
+      if (state.temp > kiln.kilnHighTemp && state.damperNode > 0.55) {
+        const overCeiling = state.temp - kiln.kilnHighTemp;
+        state.temp = Math.max(kiln.kilnHighTemp, state.temp - overCeiling * ord.coolRate * (state.damperNode - 0.45) * 0.7 * dt);
+      }
 
       state.bellowsCooldown -= dt;
       if (state.bellowsCooldown <= 0) {
@@ -848,10 +936,23 @@
       }
     } else {
       state.bellowsSquish = Math.max(0, state.bellowsSquish - dt * 5);
-      const baseHeat = 0.14 + tempRatio * 0.62;
+      const baseHeat = Math.min(0.92, 0.14 + state.cinderNode * 0.2 + tempRatio * 0.56);
       state.hearthHeat += (baseHeat - state.hearthHeat) * Math.min(1, dt * 3.5);
-      const excess = Math.max(0, state.temp - 25);
-      state.temp = Math.max(25, state.temp - excess * ord.coolRate * dt);
+
+      if (state.temp > kiln.kilnLowTemp) {
+        const excess = state.temp - kiln.kilnLowTemp;
+        const inZoneStability = kiln.zoneAligned && state.temp >= ord.minTemp && state.temp <= ord.maxTemp ? 0.55 : 1.0;
+        state.temp = Math.max(
+          kiln.kilnLowTemp,
+          state.temp - excess * ord.coolRate * kiln.coolMult * inZoneStability * dt
+        );
+      } else if (state.temp < kiln.kilnLowTemp) {
+        const deficit = kiln.kilnLowTemp - state.temp;
+        state.temp = Math.min(
+          kiln.kilnLowTemp,
+          state.temp + deficit * (0.08 + state.cinderNode * 0.14) * dt
+        );
+      }
     }
 
     // Track smoothed temperature trend (°C/sec) for visual furnace response
@@ -860,8 +961,8 @@
       state.tempVelocity += (instantVel - state.tempVelocity) * Math.min(1, dt * 7);
     }
 
-    // Spawn faint cooling smoke when furnace is dropping noticeably
-    if (state.tempVelocity < -35 && Math.random() < 0.22) {
+    // Spawn faint cooling smoke when furnace is dropping noticeably or venting hard
+    if ((state.tempVelocity < -35 || (state.damperNode > 0.75 && state.temp > 550)) && Math.random() < 0.22) {
       state.particles.push({
         kind: "steam",
         x: 242 + Math.random() * 34,
@@ -871,12 +972,12 @@
         life: 0.45 + Math.random() * 0.3,
         maxLife: 0.75,
         size: 6 + Math.random() * 7,
-        color: "#8e98a8",
+        color: state.damperNode > 0.75 ? "#9cc3dc" : "#8e98a8",
       });
     }
 
-    // Overheat scorching penalty above danger threshold
-    if (state.temp > ord.maxTemp + 75) {
+    // Overheat scorching penalty above danger threshold (buffered by damper venting)
+    if (state.temp > ord.maxTemp + 75 + kiln.scorchBuffer) {
       state.quality = Math.max(0, state.quality - 11 * dt);
       if (Math.random() < 0.18) {
         spawnSparks(455 + (Math.random() - 0.5) * 40, 330, 1, "#ff4d4d", "#ff9e40");
@@ -891,6 +992,16 @@
 
     // 2D Blacksmith Player Movement (WASD / Arrow Keys, clamped inside screen)
     updatePlayer(dt);
+
+    // Release E-key hold if the blacksmith walks out of station reach
+    if (eHeldStation) {
+      const nearNow = getNearbyStation();
+      if (nearNow !== eHeldStation) {
+        if (eHeldStation === "bellows") setBellowsHeld(false);
+        else if (eHeldStation === "furnace") setFurnaceStoked(false);
+        eHeldStation = null;
+      }
+    }
 
     updateHUD();
   }
@@ -999,7 +1110,16 @@
       quenchBtnSub.textContent = "Cool · Q";
       orderHint.textContent = `Heat into ${ord.minTemp}°C – ${ord.maxTemp}°C before hammering.`;
       coachPill.className = "coach-pill";
-      coachPill.innerHTML = `Hold <strong>Bellows</strong> (<code>F</code>) to reach <strong>${ord.minTemp}°C+</strong>`;
+      const kiln = getKilnRegulation();
+      if (kiln.kilnLowTemp > ord.maxTemp + 30) {
+        coachPill.innerHTML = `Cinder floor (${kiln.kilnLowTemp}°C) is high! Lower <strong>Cinder Node</strong> (<code>1</code>) or open <strong>Damper</strong>.`;
+      } else if (state.furnaceStoked) {
+        coachPill.innerHTML = `<strong>Stoking Furnace...</strong> Heat toward <strong>${ord.minTemp}°C+</strong>!`;
+      } else if (state.bellowsHeld) {
+        coachPill.innerHTML = `<strong>Pumping Bellows...</strong> Heat toward <strong>${ord.minTemp}°C+</strong>!`;
+      } else {
+        coachPill.innerHTML = `Hold <strong>Bellows</strong> (<code>F</code>) or stoke <strong>Furnace</strong> to reach <strong>${ord.minTemp}°C+</strong>`;
+      }
     }
   }
 
@@ -1408,13 +1528,16 @@
 
   function drawHearthAndFire() {
     const ord = state.order;
+    const kiln = getKilnRegulation();
     const displayTemp = state.phase === "start" ? state.needleTemp : state.temp;
     const tempNorm = Math.max(0, Math.min(1, displayTemp / 1150));
     const intensity = Math.max(0.15, Math.min(1.15, state.hearthHeat * 0.55 + tempNorm * 0.65));
     const isHot = displayTemp > ord.maxTemp;
+    const isScorching = displayTemp > ord.maxTemp + 75 + kiln.scorchBuffer;
     const inSweet = displayTemp >= ord.minTemp && displayTemp <= ord.maxTemp;
     const stoking = state.bellowsHeld || state.furnaceStoked || state.furnaceBurst > 0;
-    const fHovered = hoveredStation === "furnace" || stoking;
+    const nearStation = state.phase === "playing" ? getNearbyStation() : null;
+    const fHovered = hoveredStation === "furnace" || nearStation === "furnace" || stoking;
 
     // Animated wall sconces
     drawPixelTorch(16, 25);
@@ -1432,10 +1555,14 @@
     ctx.fillStyle = glow;
     ctx.fillRect(0, 80, 560, 440);
 
-    // Interactive highlight frame around stone arch when hovered or stoked
-    if (fHovered) {
+    // Interactive highlight frame around stone arch when hovered, nearby, stoked, or scorching
+    if (fHovered || isScorching) {
       ctx.save();
-      ctx.strokeStyle = stoking ? "rgba(255, 200, 75, 0.85)" : "rgba(255, 145, 56, 0.65)";
+      ctx.strokeStyle = isScorching
+        ? `rgba(255, 82, 82, ${0.55 + 0.35 * Math.sin(state.elapsed * 14)})`
+        : stoking
+        ? "rgba(255, 200, 75, 0.85)"
+        : "rgba(255, 145, 56, 0.65)";
       ctx.lineWidth = 3;
       ctx.strokeRect(184, 268, 148, 106);
       ctx.restore();
@@ -1511,14 +1638,14 @@
       ctx.fillRect(rx, ry, 8, 6);
     }
 
-    // Vertical Furnace Temperature Column Gauge on right stone pillar (x = 330..342, y = 266..370)
-    const gx = 330;
+    // Vertical Furnace Temperature Column Gauge on right stone pillar (x = 328..338, y = 266..370)
+    const gx = 328;
     const gy = 266;
-    const gw = 12;
+    const gw = 10;
     const gh = 104;
     ctx.fillStyle = "#120d11";
     ctx.fillRect(gx - 2, gy - 2, gw + 4, gh + 4);
-    ctx.strokeStyle = "#5c4237";
+    ctx.strokeStyle = isScorching ? "#ff5252" : "#5c4237";
     ctx.lineWidth = 1.5;
     ctx.strokeRect(gx - 2, gy - 2, gw + 4, gh + 4);
 
@@ -1530,6 +1657,14 @@
     ctx.fillStyle = "#38d399";
     ctx.fillRect(gx - 3, minY, 3, 2);
     ctx.fillRect(gx - 3, maxY - 2, 3, 2);
+
+    // Regulated kiln zone ticks on right edge of column gauge (amber floor, cyan ceiling)
+    const kilnLowY = Math.round(gy + gh - (kiln.kilnLowTemp / 1200) * gh);
+    const kilnHighY = Math.round(gy + gh - (kiln.kilnHighTemp / 1200) * gh);
+    ctx.fillStyle = "#ff9e38";
+    ctx.fillRect(gx + gw, kilnLowY - 1, 4, 2);
+    ctx.fillStyle = "#4fc3f7";
+    ctx.fillRect(gx + gw, kilnHighY - 1, 4, 2);
 
     // Molten fill height
     const fillFrac = Math.max(0, Math.min(1, displayTemp / 1200));
@@ -1554,9 +1689,26 @@
     }
 
     // Furnace Temperature Readout & Status Pill
-    const statusText = isHot ? "OVERHEAT" : inSweet ? "SWEET SPOT" : stoking ? "HEATING" : "WARMING";
-    const statusColor = isHot ? "#ff6b6b" : inSweet ? "#38d399" : "#ffbe4d";
-    roundRect(ctx, 198, 382, 120, 22, 6, "rgba(18, 13, 17, 0.9)", statusColor, 1.5);
+    const isCooling = state.phase === "playing" && !stoking && state.tempVelocity < -8;
+    const statusText = isHot
+      ? "OVERHEAT"
+      : inSweet
+      ? "SWEET SPOT"
+      : stoking
+      ? "HEATING"
+      : isCooling
+      ? "COOLING"
+      : state.phase === "playing"
+      ? "LOW HEAT"
+      : "WARMING";
+    const statusColor = isHot
+      ? "#ff6b6b"
+      : inSweet
+      ? "#38d399"
+      : isCooling
+      ? "#7dd3fc"
+      : "#ffbe4d";
+    roundRect(ctx, 190, 382, 136, 22, 6, "rgba(18, 13, 17, 0.9)", statusColor, 1.5);
     ctx.save();
     ctx.font = "700 11px 'Segoe UI', sans-serif";
     ctx.textAlign = "center";
@@ -1565,7 +1717,12 @@
     ctx.fillText(`${Math.round(displayTemp)}°C · ${statusText}`, 258, 393.5);
     ctx.restore();
 
-    drawStationBadge(258, 424, stoking ? "STOKING FIRE!" : "FURNACE (CLICK/E)", fHovered ? "#ffbe4d" : "#78533b");
+    const furnaceBadgeLabel = stoking
+      ? "STOKING FIRE!"
+      : nearStation === "furnace"
+      ? "FURNACE [E / CLICK]"
+      : "FURNACE (CLICK/E)";
+    drawStationBadge(258, 424, furnaceBadgeLabel, fHovered ? "#ffbe4d" : "#78533b");
 
     // Ambient pixel-art embers (hearth + workshop air)
     for (const e of state.ambientEmbers) {
@@ -1637,8 +1794,9 @@
     ctx.stroke();
 
     // Station label
-    const bActive = state.bellowsHeld || hoveredStation === "bellows";
-    drawStationBadge(b.x + 85, b.y + 162, "BELLOWS (F)", bActive ? "#ff8c38" : "#6c5d63");
+    const nearBellows = state.phase === "playing" && getNearbyStation() === "bellows";
+    const bActive = state.bellowsHeld || hoveredStation === "bellows" || nearBellows;
+    drawStationBadge(b.x + 85, b.y + 162, nearBellows ? "BELLOWS [F / E]" : "BELLOWS (F)", bActive ? "#ff8c38" : "#6c5d63");
     ctx.restore();
   }
 
@@ -1692,9 +1850,10 @@
       ctx.stroke();
     }
 
+    const nearAnvil = state.phase === "playing" && getNearbyStation() === "anvil";
     const inSweet = state.temp >= ord.minTemp && state.temp <= ord.maxTemp && state.strikesDone < ord.strikesRequired;
-    const anvilAccent = inSweet ? "#38d399" : hoveredStation === "anvil" ? "#ffbe4d" : "#6c5d63";
-    drawStationBadge(455, 504, "ANVIL (SPACE)", anvilAccent);
+    const anvilAccent = inSweet ? "#38d399" : hoveredStation === "anvil" || nearAnvil ? "#ffbe4d" : "#6c5d63";
+    drawStationBadge(455, 504, nearAnvil ? "ANVIL [SPACE / E]" : "ANVIL (SPACE)", anvilAccent);
   }
 
   function drawWorkpiece(cx, cy) {
@@ -1870,14 +2029,18 @@
       ctx.stroke();
     }
 
-    const quenchAccent = ready ? "#4fc3f7" : hoveredStation === "quench" ? "#81e6d9" : "#6c5d63";
-    drawStationBadge(cx, q.y + 180, ready ? "QUENCH NOW! (Q)" : "QUENCH (Q)", quenchAccent);
+    const nearQuench = state.phase === "playing" && getNearbyStation() === "quench";
+    const quenchAccent = ready ? "#4fc3f7" : hoveredStation === "quench" || nearQuench ? "#81e6d9" : "#6c5d63";
+    const quenchLabel = ready ? "QUENCH NOW! (Q)" : nearQuench ? "QUENCH [Q / E]" : "QUENCH (Q)";
+    drawStationBadge(cx, q.y + 180, quenchLabel, quenchAccent);
     ctx.restore();
   }
 
   function drawEmberPyrometer() {
     const p = STATIONS.pyrometer;
     const ord = state.order;
+    const kiln = getKilnRegulation();
+    const nodes = getPyrometerNodes();
     const minScale = 0;
     const maxScale = 1200;
     const startAng = Math.PI * 0.78;
@@ -1889,10 +2052,35 @@
       return startAng + ((clamped - minScale) / (maxScale - minScale)) * spanAng;
     };
 
+    const dialTemp = state.phase === "start" ? state.needleTemp : state.temp;
+    const inZone = dialTemp >= ord.minTemp && dialTemp <= ord.maxTemp;
+    const hot = dialTemp > ord.maxTemp;
+    const stoking = state.bellowsHeld || state.furnaceStoked || state.furnaceBurst > 0;
+
     ctx.save();
     // Brass mounting bracket
     ctx.fillStyle = "#6c4e24";
     ctx.fillRect(p.x - 16, p.y + p.r - 8, 32, 36);
+
+    // Brass conduit arms linking the two cinder-hearth regulator nodes to the pyrometer housing
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#4d3517";
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(p.x - 64, p.y + 52);
+    ctx.lineTo(nodes.cinder.x, nodes.cinder.y);
+    ctx.moveTo(p.x + 64, p.y + 52);
+    ctx.lineTo(nodes.damper.x, nodes.damper.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#c88d3a";
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(p.x - 64, p.y + 52);
+    ctx.lineTo(nodes.cinder.x, nodes.cinder.y);
+    ctx.moveTo(p.x + 64, p.y + 52);
+    ctx.lineTo(nodes.damper.x, nodes.damper.y);
+    ctx.stroke();
 
     // Outer brass bezel
     const bezelGrad = ctx.createLinearGradient(p.x - p.r, p.y - p.r, p.x + p.r, p.y + p.r);
@@ -1909,6 +2097,147 @@
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.r - 11, 0, Math.PI * 2);
     ctx.fill();
+
+    // Recessed inner filament glass chamber
+    const chamberR = 46;
+    const chamberGrad = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, chamberR);
+    chamberGrad.addColorStop(0, "#1d1421");
+    chamberGrad.addColorStop(0.75, "#110d16");
+    chamberGrad.addColorStop(1, "#09070c");
+    ctx.fillStyle = chamberGrad;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, chamberR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#5a4124";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Different coloured glowing filaments inside the pyrometer glass chamber
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, chamberR - 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    const drawFilament = (pts, glowCol, coreCol, alpha, pulseSpeed) => {
+      const shimmer = 0.78 + 0.22 * Math.sin(state.elapsed * pulseSpeed);
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.globalAlpha = Math.max(0.18, Math.min(1, alpha * shimmer));
+
+      ctx.strokeStyle = glowCol;
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i += 3) {
+        ctx.bezierCurveTo(
+          pts[i][0], pts[i][1],
+          pts[i + 1][0], pts[i + 1][1],
+          pts[i + 2][0], pts[i + 2][1]
+        );
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = coreCol;
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const cinderPower = 0.35 + state.cinderNode * 0.65;
+    const damperPower = 0.35 + state.damperNode * 0.65;
+    const waveA = Math.sin(state.elapsed * 4.5) * 3;
+    const waveB = Math.cos(state.elapsed * 5.2) * 3;
+
+    // 1. Crimson-Amber Cinder Filament (left intake coil)
+    drawFilament(
+      [
+        [p.x - 38, p.y + 18],
+        [p.x - 34, p.y - 12 + waveA],
+        [p.x - 16, p.y - 26],
+        [p.x, p.y - 6],
+        [p.x - 12, p.y + 14 - waveA],
+        [p.x - 28, p.y + 4],
+        [p.x - 8, p.y + 2],
+      ],
+      "#ff5722",
+      "#ffb347",
+      cinderPower,
+      7.5
+    );
+
+    // 2. Solar Gold Surge Filament (upper crown arc)
+    drawFilament(
+      [
+        [p.x - 28, p.y - 16],
+        [p.x - 12, p.y - 38 + waveB],
+        [p.x + 12, p.y - 38 - waveB],
+        [p.x + 28, p.y - 16],
+      ],
+      "#ff9800",
+      "#fff1a8",
+      stoking ? 1 : 0.38 + (dialTemp / 1200) * 0.55,
+      10
+    );
+
+    // 3. Emerald Sweet-Spot Bridge Filament (central harmonic coil)
+    drawFilament(
+      [
+        [p.x - 34, p.y + 4],
+        [p.x - 14, p.y - 14 - waveA],
+        [p.x + 14, p.y + 16 + waveA],
+        [p.x + 34, p.y + 4],
+      ],
+      "#10b981",
+      "#86efac",
+      kiln.zoneAligned || inZone ? 0.96 : 0.32,
+      6
+    );
+
+    // 4. Cyan & Violet Damper Vent Filaments (right exhaust coil)
+    drawFilament(
+      [
+        [p.x + 38, p.y + 18],
+        [p.x + 32, p.y - 10 - waveB],
+        [p.x + 14, p.y - 24],
+        [p.x + 2, p.y - 4],
+      ],
+      "#38bdf8",
+      "#bae6fd",
+      damperPower,
+      8.5
+    );
+    drawFilament(
+      [
+        [p.x + 34, p.y + 22],
+        [p.x + 18, p.y + 28 + waveA],
+        [p.x - 16, p.y + 26 - waveA],
+        [p.x - 32, p.y + 20],
+      ],
+      "#a855f7",
+      "#e9d5ff",
+      kiln.zoneAligned ? 0.88 : 0.42 + state.damperNode * 0.4,
+      6.8
+    );
+
+    // Traveling glowing charge beads along the filaments
+    const beadT1 = (state.elapsed * (0.6 + state.cinderNode * 0.9)) % 1;
+    const bx1 = lerp(p.x - 34, p.x, beadT1);
+    const by1 = p.y - Math.sin(beadT1 * Math.PI) * 22;
+    ctx.fillStyle = "#ffe08a";
+    ctx.beginPath();
+    ctx.arc(bx1, by1, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const beadT2 = (state.elapsed * (0.6 + state.damperNode * 0.9) + 0.5) % 1;
+    const bx2 = lerp(p.x + 34, p.x, beadT2);
+    const by2 = p.y - Math.sin(beadT2 * Math.PI) * 20;
+    ctx.fillStyle = "#7dd3fc";
+    ctx.beginPath();
+    ctx.arc(bx2, by2, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
 
     const trackR = p.r - 24;
 
@@ -1934,6 +2263,35 @@
     // Overheat Danger Arc
     drawDialArc(p.x, p.y, trackR, tempToAng(ord.maxTemp), tempToAng(maxScale), "#e8453c", 12);
 
+    // Regulated Kiln Zone Band inside main track (r = 65)
+    const kilnBandR = p.r - 40;
+    const aKilnLow = tempToAng(kiln.kilnLowTemp);
+    const aKilnHigh = tempToAng(kiln.kilnHighTemp);
+    drawDialArc(
+      p.x,
+      p.y,
+      kilnBandR,
+      aKilnLow,
+      aKilnHigh,
+      kiln.zoneAligned ? "rgba(192, 132, 252, 0.72)" : "rgba(255, 190, 77, 0.48)",
+      4.5
+    );
+    // Lower (Cinder) & Upper (Damper) Kiln Zone endpoint markers
+    [
+      { ang: aKilnLow, col: "#ff9e38" },
+      { ang: aKilnHigh, col: "#4fc3f7" },
+    ].forEach((mk) => {
+      const mx = p.x + Math.cos(mk.ang) * kilnBandR;
+      const my = p.y + Math.sin(mk.ang) * kilnBandR;
+      ctx.fillStyle = mk.col;
+      ctx.beginPath();
+      ctx.arc(mx, my, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#161317";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    });
+
     // Major tick marks & labels
     ctx.fillStyle = "#cfc3b6";
     ctx.font = "600 10px 'Segoe UI', sans-serif";
@@ -1958,9 +2316,9 @@
     }
 
     // Pyrometer Title
-    ctx.fillStyle = "#b7853b";
-    ctx.font = "700 10px 'Segoe UI', sans-serif";
-    ctx.fillText("EMBER PYROMETER", p.x, p.y - 24);
+    ctx.fillStyle = "#d9a95b";
+    ctx.font = "700 9px 'Segoe UI', sans-serif";
+    ctx.fillText("CINDER PYROMETER", p.x, p.y - 31);
 
     // Needle
     const nAng = tempToAng(state.needleTemp);
@@ -1979,16 +2337,116 @@
     // Brass center cap
     ctx.fillStyle = "#e1b464";
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 9, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
     ctx.fill();
 
     // Digital Brass Plaque below center
     roundRect(ctx, p.x - 42, p.y + 34, 84, 24, 5, "#241d22", "#b7853b", 1.5);
-    const inZone = state.temp >= ord.minTemp && state.temp <= ord.maxTemp;
-    const hot = state.temp > ord.maxTemp;
     ctx.fillStyle = hot ? "#ff7675" : inZone ? "#38d399" : "#f6ede2";
     ctx.font = "700 13px 'Segoe UI', sans-serif";
-    ctx.fillText(`${Math.round(state.temp)}°C`, p.x, p.y + 47);
+    ctx.fillText(`${Math.round(dialTemp)}°C`, p.x, p.y + 47);
+
+    // Kiln Zone Alignment Status Chip
+    const kilnBadgeText = kiln.zoneAligned
+      ? `KILN TUNED (${kiln.kilnLowTemp}-${kiln.kilnHighTemp}°C)`
+      : `KILN ZONE ${kiln.kilnLowTemp}-${kiln.kilnHighTemp}°C`;
+    const kilnBadgeCol = kiln.zoneAligned ? "#c084fc" : "#b7853b";
+    roundRect(ctx, p.x - 66, p.y + 63, 132, 18, 9, "rgba(18, 13, 20, 0.92)", kilnBadgeCol, 1.3);
+    ctx.fillStyle = kiln.zoneAligned ? "#e9d5ff" : "#d6c8bc";
+    ctx.font = "700 9.5px 'Segoe UI', sans-serif";
+    ctx.fillText(kilnBadgeText, p.x, p.y + 72.5);
+
+    // Two Interactive Regulator Nodes (Cinder Intake & Damper Vent)
+    drawPyrometerNode(nodes.cinder, {
+      title: "CINDER",
+      hotkey: "1/2",
+      value: state.cinderNode,
+      accent: "#ff9e38",
+      core: "#ff5722",
+      active: hoveredNode === "cinder" || (draggingNode && draggingNode.which === "cinder"),
+    });
+    drawPyrometerNode(nodes.damper, {
+      title: "DAMPER",
+      hotkey: "3/4",
+      value: state.damperNode,
+      accent: "#4fc3f7",
+      core: "#818cf8",
+      active: hoveredNode === "damper" || (draggingNode && draggingNode.which === "damper"),
+    });
+
+    ctx.restore();
+  }
+
+  function drawPyrometerNode(node, opts) {
+    const { title, hotkey, value, accent, core, active } = opts;
+    const nStart = Math.PI * 0.75;
+    const nEnd = Math.PI * 2.25;
+    const valAng = nStart + value * (nEnd - nStart);
+
+    ctx.save();
+    // Soft aura when active or high
+    if (active || value > 0.2) {
+      const aura = ctx.createRadialGradient(node.x, node.y, 4, node.x, node.y, node.r + 14);
+      aura.addColorStop(0, active ? accent : core);
+      aura.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.globalAlpha = active ? 0.42 : 0.18;
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.r + 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // Outer brass socket
+    ctx.fillStyle = "#2b201c";
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.r + 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = active ? "#fff0b8" : "#b7853b";
+    ctx.lineWidth = active ? 2.5 : 1.8;
+    ctx.stroke();
+
+    // Node progress arc
+    drawDialArc(node.x, node.y, node.r + 1, nStart, nEnd, "#1a141b", 4);
+    if (value > 0.01) {
+      drawDialArc(node.x, node.y, node.r + 1, nStart, valAng, accent, 4);
+    }
+
+    // Inner crystal & brass rotary knob
+    ctx.fillStyle = "#161119";
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.r - 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    const coreGrad = ctx.createRadialGradient(node.x - 2, node.y - 2, 1, node.x, node.y, node.r - 6);
+    coreGrad.addColorStop(0, "#fff4d6");
+    coreGrad.addColorStop(0.45, accent);
+    coreGrad.addColorStop(1, core);
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, node.r - 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotary pointer notch
+    const px = node.x + Math.cos(valAng) * (node.r - 3);
+    const py = node.y + Math.sin(valAng) * (node.r - 3);
+    ctx.strokeStyle = "#fff6cc";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(node.x, node.y);
+    ctx.lineTo(px, py);
+    ctx.stroke();
+
+    // Node readout pill below pod
+    const pct = Math.round(value * 100);
+    const label = active ? `${title} ${pct}% [${hotkey}]` : `${title} ${pct}%`;
+    ctx.font = "700 10px 'Segoe UI', sans-serif";
+    const w = ctx.measureText(label).width + 14;
+    roundRect(ctx, node.x - w * 0.5, node.y + node.r + 7, w, 18, 9, "rgba(18, 14, 20, 0.92)", active ? accent : "#6b543a", 1.4);
+    ctx.fillStyle = "#f6ede2";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, node.x, node.y + node.r + 16.5);
 
     ctx.restore();
   }
@@ -2165,6 +2623,20 @@
   // Input Bindings: Canvas Pointer, Bottom Buttons, Keyboard
   let activePointerStation = null;
   let hoveredStation = null;
+  let hoveredNode = null;
+  let draggingNode = null;
+  let eHeldStation = null;
+
+  function getNodeAtPoint(pt) {
+    const nodes = getPyrometerNodes();
+    for (const key of ["cinder", "damper"]) {
+      const n = nodes[key];
+      if (Math.hypot(pt.x - n.x, pt.y - n.y) <= n.hitR) {
+        return key;
+      }
+    }
+    return null;
+  }
 
   function getStationAtPoint(pt) {
     if (pointInRect(pt, STATIONS.bellows)) return "bellows";
@@ -2177,23 +2649,55 @@
   canvas.addEventListener("pointermove", (e) => {
     if (state.phase !== "playing") {
       hoveredStation = null;
+      hoveredNode = null;
+      draggingNode = null;
       canvas.style.cursor = "default";
       return;
     }
     const pt = clientToWorld(e.clientX, e.clientY);
-    hoveredStation = getStationAtPoint(pt);
-    canvas.style.cursor = hoveredStation ? "pointer" : "default";
+    if (draggingNode) {
+      const dx = pt.x - draggingNode.startX;
+      const dy = draggingNode.startY - pt.y;
+      if (Math.hypot(dx, dy) > 4) {
+        draggingNode.moved = true;
+      }
+      const nextVal = draggingNode.startVal + dy * 0.0085 + dx * 0.0045;
+      setPyrometerNode(draggingNode.which, nextVal);
+      canvas.style.cursor = "ns-resize";
+      return;
+    }
+
+    hoveredNode = getNodeAtPoint(pt);
+    hoveredStation = hoveredNode ? null : getStationAtPoint(pt);
+    canvas.style.cursor = hoveredNode || hoveredStation ? "pointer" : "default";
   });
 
   canvas.addEventListener("pointerleave", () => {
     hoveredStation = null;
-    canvas.style.cursor = "default";
+    if (!draggingNode) {
+      hoveredNode = null;
+      canvas.style.cursor = "default";
+    }
   });
 
   canvas.addEventListener("pointerdown", (e) => {
     if (state.phase !== "playing") return;
     canvas.setPointerCapture(e.pointerId);
     const pt = clientToWorld(e.clientX, e.clientY);
+    const nodeKey = getNodeAtPoint(pt);
+    if (nodeKey) {
+      draggingNode = {
+        which: nodeKey,
+        startX: pt.x,
+        startY: pt.y,
+        startVal: nodeKey === "cinder" ? state.cinderNode : state.damperNode,
+        moved: false,
+      };
+      hoveredNode = nodeKey;
+      canvas.style.cursor = "ns-resize";
+      return;
+    }
+
     const station = getStationAtPoint(pt);
 
     if (station === "bellows") {
@@ -2212,6 +2716,15 @@
   });
 
   const releaseCanvasPointer = () => {
+    if (draggingNode) {
+      if (!draggingNode.moved) {
+        const cur = draggingNode.which === "cinder" ? state.cinderNode : state.damperNode;
+        const stepped = Math.round(cur * 4) / 4 + 0.25;
+        setPyrometerNode(draggingNode.which, stepped > 1.01 ? 0 : Math.min(1, stepped));
+      }
+      draggingNode = null;
+      canvas.style.cursor = hoveredNode || hoveredStation ? "pointer" : "default";
+    }
     if (activePointerStation === "bellows") {
       setBellowsHeld(false);
     } else if (activePointerStation === "furnace") {
@@ -2269,6 +2782,24 @@
       return;
     }
 
+    if (k === "1") {
+      e.preventDefault();
+      setPyrometerNode("cinder", state.cinderNode - 0.15);
+      return;
+    } else if (k === "2") {
+      e.preventDefault();
+      setPyrometerNode("cinder", state.cinderNode + 0.15);
+      return;
+    } else if (k === "3") {
+      e.preventDefault();
+      setPyrometerNode("damper", state.damperNode - 0.15);
+      return;
+    } else if (k === "4") {
+      e.preventDefault();
+      setPyrometerNode("damper", state.damperNode + 0.15);
+      return;
+    }
+
     if (k === "f") {
       e.preventDefault();
       if (!e.repeat) setBellowsHeld(true);
@@ -2282,10 +2813,17 @@
       e.preventDefault();
       if (!e.repeat) {
         const near = getNearbyStation();
-        if (near === "bellows") setBellowsHeld(true);
-        else if (near === "furnace") setFurnaceStoked(true);
-        else if (near === "anvil") triggerHammer();
-        else triggerQuench();
+        if (near === "bellows") {
+          eHeldStation = "bellows";
+          setBellowsHeld(true);
+        } else if (near === "furnace") {
+          eHeldStation = "furnace";
+          setFurnaceStoked(true);
+        } else if (near === "anvil") {
+          triggerHammer();
+        } else if (near === "quench") {
+          triggerQuench();
+        }
       }
     }
   });
@@ -2293,16 +2831,21 @@
   window.addEventListener("keyup", (e) => {
     const k = e.key.toLowerCase();
     state.heldKeys.delete(k);
-    if (k === "f" || (k === "e" && state.bellowsHeld)) {
+    if (k === "f" || (k === "e" && eHeldStation === "bellows")) {
       setBellowsHeld(false);
     }
-    if (k === "e" && state.furnaceStoked) {
+    if (k === "e" && eHeldStation === "furnace") {
       setFurnaceStoked(false);
+    }
+    if (k === "e") {
+      eHeldStation = null;
     }
   });
 
   window.addEventListener("blur", () => {
     state.heldKeys.clear();
+    eHeldStation = null;
+    draggingNode = null;
     setBellowsHeld(false);
     setFurnaceStoked(false);
   });
