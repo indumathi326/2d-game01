@@ -9,7 +9,8 @@
 
   // Station hitboxes in logical coordinates
   const STATIONS = {
-    bellows: { x: 42, y: 265, w: 185, h: 175 },
+    bellows: { x: 42, y: 265, w: 146, h: 175 },
+    furnace: { x: 188, y: 235, w: 164, h: 195 },
     anvil: { x: 330, y: 245, w: 255, h: 215 },
     quench: { x: 730, y: 295, w: 185, h: 185 },
     pyrometer: { x: 700, y: 155, r: 105 },
@@ -315,6 +316,9 @@
     bellowsHeld: false,
     bellowsSquish: 0,
     bellowsCooldown: 0,
+    furnaceStoked: false,
+    furnaceBurst: 0,
+    tempVelocity: 0,
     hammerAnim: 0, // 0..1 swing timer
     quenchAnim: 0,
     shakeTime: 0,
@@ -440,6 +444,9 @@
     state.perfectHits = 0;
     state.timeLeft = 90;
     state.bellowsHeld = false;
+    state.furnaceStoked = false;
+    state.furnaceBurst = 0;
+    state.tempVelocity = 0;
     state.heldKeys.clear();
     state.player.x = 372;
     state.player.y = 468;
@@ -470,6 +477,7 @@
     state.previousPhase = state.phase;
     state.phase = "help";
     state.bellowsHeld = false;
+    state.furnaceStoked = false;
     state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
     overlayHelp.classList.add("active");
@@ -483,6 +491,7 @@
   function endShift() {
     state.phase = "gameover";
     state.bellowsHeld = false;
+    state.furnaceStoked = false;
     state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
 
@@ -514,6 +523,20 @@
     }
     state.bellowsHeld = held;
     btnBellows.classList.toggle("is-active", held);
+  }
+
+  function setFurnaceStoked(held) {
+    if (state.phase !== "playing") {
+      state.furnaceStoked = false;
+      return;
+    }
+    if (held && !state.furnaceStoked) {
+      sfx.playBellows();
+      state.bellowsCooldown = 0.22;
+      state.furnaceBurst = Math.max(state.furnaceBurst, 0.35);
+      spawnSparks(258 + (Math.random() - 0.5) * 38, 342, 6, "#ffe066", "#ff6b1a");
+    }
+    state.furnaceStoked = held;
   }
 
   function triggerHammer() {
@@ -794,25 +817,62 @@
     }
 
     const ord = state.order;
+    const prevTemp = state.temp;
 
-    // Bellows & thermal physics
-    if (state.bellowsHeld) {
-      state.bellowsSquish = Math.min(1, state.bellowsSquish + dt * 7);
-      state.hearthHeat = Math.min(1, state.hearthHeat + dt * 2.4);
-      state.temp = Math.min(1200, state.temp + ord.heatRate * dt);
+    if (state.furnaceBurst > 0) {
+      state.furnaceBurst = Math.max(0, state.furnaceBurst - dt);
+    }
+
+    const stoking = state.bellowsHeld || state.furnaceStoked || state.furnaceBurst > 0;
+    const tempRatio = Math.max(0, Math.min(1, state.temp / 1150));
+
+    // Bellows, interactive furnace stoking & thermal physics
+    if (stoking) {
+      if (state.bellowsHeld) {
+        state.bellowsSquish = Math.min(1, state.bellowsSquish + dt * 7);
+      } else {
+        state.bellowsSquish = Math.max(0, state.bellowsSquish - dt * 5);
+      }
+      const heatTarget = Math.min(1, 0.45 + tempRatio * 0.55);
+      state.hearthHeat += (heatTarget - state.hearthHeat) * Math.min(1, dt * 6);
+      const boost = state.furnaceStoked || state.furnaceBurst > 0 ? 1.15 : 1.0;
+      state.temp = Math.min(1200, state.temp + ord.heatRate * boost * dt);
+
       state.bellowsCooldown -= dt;
       if (state.bellowsCooldown <= 0) {
         state.bellowsCooldown = 0.28;
         sfx.playBellows();
       }
-      if (Math.random() < 0.35) {
-        spawnSparks(250 + Math.random() * 40, 340, 1, "#ffbe4d", "#ff6b2b");
+      if (Math.random() < 0.42) {
+        spawnSparks(240 + Math.random() * 48, 338, 1, "#ffbe4d", "#ff6b2b");
       }
     } else {
       state.bellowsSquish = Math.max(0, state.bellowsSquish - dt * 5);
-      state.hearthHeat = Math.max(0.22, state.hearthHeat - dt * 0.7);
+      const baseHeat = 0.14 + tempRatio * 0.62;
+      state.hearthHeat += (baseHeat - state.hearthHeat) * Math.min(1, dt * 3.5);
       const excess = Math.max(0, state.temp - 25);
       state.temp = Math.max(25, state.temp - excess * ord.coolRate * dt);
+    }
+
+    // Track smoothed temperature trend (°C/sec) for visual furnace response
+    if (dt > 0) {
+      const instantVel = (state.temp - prevTemp) / dt;
+      state.tempVelocity += (instantVel - state.tempVelocity) * Math.min(1, dt * 7);
+    }
+
+    // Spawn faint cooling smoke when furnace is dropping noticeably
+    if (state.tempVelocity < -35 && Math.random() < 0.22) {
+      state.particles.push({
+        kind: "steam",
+        x: 242 + Math.random() * 34,
+        y: 318 + Math.random() * 14,
+        vx: (Math.random() - 0.5) * 14,
+        vy: -28 - Math.random() * 24,
+        life: 0.45 + Math.random() * 0.3,
+        maxLife: 0.75,
+        size: 6 + Math.random() * 7,
+        color: "#8e98a8",
+      });
     }
 
     // Overheat scorching penalty above danger threshold
@@ -870,14 +930,17 @@
   function getNearbyStation() {
     const p = state.player;
     const bx = STATIONS.bellows.x + STATIONS.bellows.w * 0.5;
+    const fx = STATIONS.furnace.x + STATIONS.furnace.w * 0.5;
     const ax = STATIONS.anvil.x + STATIONS.anvil.w * 0.5;
     const qx = STATIONS.quench.x + STATIONS.quench.w * 0.5;
     const dB = Math.abs(p.x - bx);
+    const dF = Math.abs(p.x - fx);
     const dA = Math.abs(p.x - ax);
     const dQ = Math.abs(p.x - qx);
-    const minD = Math.min(dB, dA, dQ);
+    const minD = Math.min(dB, dF, dA, dQ);
     if (minD > 165) return null;
     if (minD === dB) return "bellows";
+    if (minD === dF) return "furnace";
     if (minD === dA) return "anvil";
     return "quench";
   }
@@ -1344,60 +1407,165 @@
   }
 
   function drawHearthAndFire() {
+    const ord = state.order;
+    const displayTemp = state.phase === "start" ? state.needleTemp : state.temp;
+    const tempNorm = Math.max(0, Math.min(1, displayTemp / 1150));
+    const intensity = Math.max(0.15, Math.min(1.15, state.hearthHeat * 0.55 + tempNorm * 0.65));
+    const isHot = displayTemp > ord.maxTemp;
+    const inSweet = displayTemp >= ord.minTemp && displayTemp <= ord.maxTemp;
+    const stoking = state.bellowsHeld || state.furnaceStoked || state.furnaceBurst > 0;
+    const fHovered = hoveredStation === "furnace" || stoking;
+
     // Animated wall sconces
     drawPixelTorch(16, 25);
     drawPixelTorch(270, 28);
 
-    // Warm furnace radial glow pulsing with hearthHeat
-    const glowRadius = 240 + state.hearthHeat * 125 + Math.sin(state.elapsed * 9) * 10;
-    const glow = ctx.createRadialGradient(258, 330, 16, 258, 330, glowRadius);
-    glow.addColorStop(0, `rgba(255, 155, 48, ${0.38 + state.hearthHeat * 0.36})`);
-    glow.addColorStop(0.45, "rgba(235, 88, 22, 0.18)");
+    // Warm furnace radial glow pulsing with temperature & stoking
+    const glowRadius = 190 + intensity * 165 + Math.sin(state.elapsed * (7 + tempNorm * 6)) * 10;
+    const glow = ctx.createRadialGradient(258, 330, 14, 258, 330, glowRadius);
+    const glowColor = isHot
+      ? `rgba(255, 110, 48, ${0.42 + intensity * 0.35})`
+      : `rgba(255, 160, 52, ${0.24 + intensity * 0.42})`;
+    glow.addColorStop(0, glowColor);
+    glow.addColorStop(0.45, `rgba(235, 88, 22, ${0.12 + tempNorm * 0.14})`);
     glow.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = glow;
     ctx.fillRect(0, 80, 560, 440);
+
+    // Interactive highlight frame around stone arch when hovered or stoked
+    if (fHovered) {
+      ctx.save();
+      ctx.strokeStyle = stoking ? "rgba(255, 200, 75, 0.85)" : "rgba(255, 145, 56, 0.65)";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(184, 268, 148, 106);
+      ctx.restore();
+    }
 
     // Pixel-art glowing coal bed inside furnace arch (world 189..324, 345..369)
     const p = (vx, vy, vw, vh, col) => {
       ctx.fillStyle = col;
       ctx.fillRect(vx * PX, vy * PX, vw * PX, vh * PX);
     };
-    const tick = Math.floor(state.elapsed * 12);
+    const tick = Math.floor(state.elapsed * (8 + tempNorm * 10));
 
-    // Ash & ember base bed
-    p(64, 117, 44, 6, "#4d1410");
+    // Ash & ember base bed responding to temperature
+    p(64, 117, 44, 6, tempNorm < 0.25 ? "#291212" : "#4d1410");
     for (let i = 0; i < 11; i++) {
       const cx = 64 + i * 4;
       const hot = (i + tick) % 3 === 0;
       const bright = (i + tick) % 4 === 1;
-      p(cx, 118 + (i % 2), 3, 3, hot ? "#ff6b1a" : "#b82a14");
-      if (bright || state.hearthHeat > 0.55) {
-        p(cx + 1, 117 + (i % 2), 2, 2, state.hearthHeat > 0.7 ? "#fff2a6" : "#ffd166");
+      const baseCoal = tempNorm < 0.22 ? "#6e1c14" : hot ? "#ff6b1a" : "#b82a14";
+      p(cx, 118 + (i % 2), 3, 3, baseCoal);
+      if (tempNorm > 0.28 && (bright || intensity > 0.65)) {
+        const emberTop = isHot ? "#fff6bd" : inSweet ? "#ffe066" : "#ff9e38";
+        p(cx + 1, 117 + (i % 2), 2, 2, emberTop);
       }
     }
 
-    // Animated pixel-art fire tongues
-    const flameLevel = 0.65 + state.hearthHeat * 0.9;
+    // Animated pixel-art fire tongues responding to temperature & stoking
+    const flameSpeed = 9 + tempNorm * 8 + (stoking ? 4 : 0);
+    const flameLevel = 0.35 + tempNorm * 0.88 + (stoking ? 0.28 : 0);
     const columns = 9;
     for (let i = 0; i < columns; i++) {
       const fx = 66 + i * 4.6;
-      const wave = Math.sin(state.elapsed * 12 + i * 1.5);
-      const sway = Math.round(wave * 1.4);
-      const fh = Math.max(5, Math.round((7 + ((i * 3) % 5) + wave * 2.2) * flameLevel));
+      const wave = Math.sin(state.elapsed * flameSpeed + i * 1.5);
+      const sway = Math.round(wave * (1.1 + tempNorm * 0.9));
+      const fh = Math.max(3, Math.min(24, Math.round((5 + ((i * 3) % 5) + wave * 2.1) * flameLevel)));
 
-      // Outer crimson-orange tongue
-      p(Math.round(fx) - 1, 118 - fh, 4, fh, "#e8451e");
-      p(Math.round(fx + sway), 118 - fh - 2, 2, 3, "#ff6b1a");
+      // Outer flame tongue shifts deeper crimson when cool, blazing red-orange when hot
+      p(Math.round(fx) - 1, 118 - fh, 4, fh, tempNorm < 0.25 ? "#a32215" : "#e8451e");
+      if (fh >= 5) {
+        p(Math.round(fx + sway), 118 - fh - 2, 2, 3, isHot ? "#ffae38" : "#ff6b1a");
+      }
       // Mid fiery orange body
-      const midH = Math.max(3, Math.round(fh * 0.72));
-      p(Math.round(fx), 118 - midH, 2, midH, "#ff9924");
-      // Golden core
-      const coreH = Math.max(2, Math.round(fh * 0.44));
-      p(Math.round(fx), 118 - coreH, 2, coreH, "#ffd866");
-      if (state.hearthHeat > 0.5 && i % 2 === 0) {
-        p(Math.round(fx), 117 - Math.max(1, Math.round(coreH * 0.5)), 1, 2, "#fff7cc");
+      const midH = Math.max(2, Math.round(fh * 0.72));
+      p(Math.round(fx), 118 - midH, 2, midH, tempNorm < 0.2 ? "#d94e1f" : "#ff9924");
+      // Golden / white-hot core
+      if (tempNorm > 0.24 || stoking) {
+        const coreH = Math.max(1, Math.round(fh * 0.45));
+        p(Math.round(fx), 118 - coreH, 2, coreH, isHot ? "#fff2a6" : "#ffd866");
+      }
+      if ((isHot || stoking) && i % 2 === 0 && fh >= 8) {
+        p(Math.round(fx), 117 - Math.max(1, Math.round(fh * 0.35)), 1, 2, "#ffffff");
       }
     }
+
+    // 5 Keystone Thermal Indicator Runes across furnace lintel (y = 247..256)
+    const thresholds = [200, 450, 650, 850, 1050];
+    for (let i = 0; i < thresholds.length; i++) {
+      const lit = displayTemp >= thresholds[i];
+      const rx = 205 + i * 24;
+      const ry = 247;
+      ctx.fillStyle = "#161014";
+      ctx.fillRect(rx - 2, ry - 2, 12, 10);
+      if (lit) {
+        const pulse = isHot ? 0.65 + 0.35 * Math.sin(state.elapsed * 14 + i) : 1;
+        ctx.fillStyle = isHot
+          ? `rgba(255, 92, 64, ${pulse})`
+          : inSweet
+          ? "#38d399"
+          : "#ffbe4d";
+      } else {
+        ctx.fillStyle = "#3a2c31";
+      }
+      ctx.fillRect(rx, ry, 8, 6);
+    }
+
+    // Vertical Furnace Temperature Column Gauge on right stone pillar (x = 330..342, y = 266..370)
+    const gx = 330;
+    const gy = 266;
+    const gw = 12;
+    const gh = 104;
+    ctx.fillStyle = "#120d11";
+    ctx.fillRect(gx - 2, gy - 2, gw + 4, gh + 4);
+    ctx.strokeStyle = "#5c4237";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(gx - 2, gy - 2, gw + 4, gh + 4);
+
+    // Sweet-spot bracket on gauge
+    const minY = gy + gh - (ord.maxTemp / 1200) * gh;
+    const maxY = gy + gh - (ord.minTemp / 1200) * gh;
+    ctx.fillStyle = "rgba(56, 211, 153, 0.28)";
+    ctx.fillRect(gx, minY, gw, Math.max(4, maxY - minY));
+    ctx.fillStyle = "#38d399";
+    ctx.fillRect(gx - 3, minY, 3, 2);
+    ctx.fillRect(gx - 3, maxY - 2, 3, 2);
+
+    // Molten fill height
+    const fillFrac = Math.max(0, Math.min(1, displayTemp / 1200));
+    const fillH = Math.round(fillFrac * gh);
+    const fillCol = isHot ? "#ff5252" : inSweet ? "#38d399" : displayTemp > 420 ? "#ff9924" : "#5c85b8";
+    ctx.fillStyle = fillCol;
+    ctx.fillRect(gx + 2, gy + gh - fillH, gw - 4, fillH);
+
+    // Glowing needle marker
+    const markerY = Math.round(gy + gh - fillH);
+    ctx.fillStyle = "#fff6cc";
+    ctx.fillRect(gx - 3, markerY - 1, gw + 6, 3);
+
+    // Temperature trend arrow (▲ heating / ▼ cooling)
+    if (state.phase === "playing" && Math.abs(state.tempVelocity) > 12) {
+      ctx.save();
+      ctx.font = "800 12px 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = state.tempVelocity > 0 ? "#ffbe4d" : "#7dd3fc";
+      ctx.fillText(state.tempVelocity > 0 ? "▲" : "▼", gx + gw * 0.5, gy - 8);
+      ctx.restore();
+    }
+
+    // Furnace Temperature Readout & Status Pill
+    const statusText = isHot ? "OVERHEAT" : inSweet ? "SWEET SPOT" : stoking ? "HEATING" : "WARMING";
+    const statusColor = isHot ? "#ff6b6b" : inSweet ? "#38d399" : "#ffbe4d";
+    roundRect(ctx, 198, 382, 120, 22, 6, "rgba(18, 13, 17, 0.9)", statusColor, 1.5);
+    ctx.save();
+    ctx.font = "700 11px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = statusColor;
+    ctx.fillText(`${Math.round(displayTemp)}°C · ${statusText}`, 258, 393.5);
+    ctx.restore();
+
+    drawStationBadge(258, 424, stoking ? "STOKING FIRE!" : "FURNACE (CLICK/E)", fHovered ? "#ffbe4d" : "#78533b");
 
     // Ambient pixel-art embers (hearth + workshop air)
     for (const e of state.ambientEmbers) {
@@ -1415,7 +1583,7 @@
     // Pixel-art heat pipe connecting furnace to anvil
     p(108, 115, 24, 5, "#232630");
     p(108, 115, 24, 1, "#4e5566");
-    ctx.fillStyle = `rgba(255, 136, 36, ${0.28 + state.hearthHeat * 0.5})`;
+    ctx.fillStyle = `rgba(255, 136, 36, ${0.22 + intensity * 0.55})`;
     ctx.fillRect(109 * PX, 116 * PX + 1, 22 * PX, 2 * PX);
   }
 
@@ -2000,6 +2168,7 @@
 
   function getStationAtPoint(pt) {
     if (pointInRect(pt, STATIONS.bellows)) return "bellows";
+    if (pointInRect(pt, STATIONS.furnace)) return "furnace";
     if (pointInRect(pt, STATIONS.anvil)) return "anvil";
     if (pointInRect(pt, STATIONS.quench)) return "quench";
     return null;
@@ -2030,6 +2199,9 @@
     if (station === "bellows") {
       activePointerStation = "bellows";
       setBellowsHeld(true);
+    } else if (station === "furnace") {
+      activePointerStation = "furnace";
+      setFurnaceStoked(true);
     } else if (station === "anvil") {
       activePointerStation = "anvil";
       triggerHammer();
@@ -2042,6 +2214,8 @@
   const releaseCanvasPointer = () => {
     if (activePointerStation === "bellows") {
       setBellowsHeld(false);
+    } else if (activePointerStation === "furnace") {
+      setFurnaceStoked(false);
     }
     activePointerStation = null;
   };
@@ -2109,6 +2283,7 @@
       if (!e.repeat) {
         const near = getNearbyStation();
         if (near === "bellows") setBellowsHeld(true);
+        else if (near === "furnace") setFurnaceStoked(true);
         else if (near === "anvil") triggerHammer();
         else triggerQuench();
       }
@@ -2121,11 +2296,15 @@
     if (k === "f" || (k === "e" && state.bellowsHeld)) {
       setBellowsHeld(false);
     }
+    if (k === "e" && state.furnaceStoked) {
+      setFurnaceStoked(false);
+    }
   });
 
   window.addEventListener("blur", () => {
     state.heldKeys.clear();
     setBellowsHeld(false);
+    setFurnaceStoked(false);
   });
   window.addEventListener("resize", resizeCanvas);
   if (typeof ResizeObserver !== "undefined" && canvas.parentElement) {
