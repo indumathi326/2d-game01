@@ -284,6 +284,14 @@
 
   const sfx = new SoundEngine();
 
+  // Player bounds inside the workshop screen (anchor: bottom-center of 42x54 sprite)
+  const PLAYER_BOUNDS = {
+    minX: 30,
+    maxX: WORLD_W - 30,
+    minY: 345,
+    maxY: WORLD_H - 12,
+  };
+
   // Game State
   const state = {
     phase: "start", // start | playing | help | gameover
@@ -311,6 +319,18 @@
     quenchAnim: 0,
     shakeTime: 0,
     shakeMag: 0,
+
+    player: {
+      x: 372,
+      y: 468,
+      w: 42,
+      h: 54,
+      speed: 230,
+      facing: 1, // 1 = right, -1 = left
+      moving: false,
+      walkTimer: 0,
+    },
+    heldKeys: new Set(),
 
     particles: [],
     floatingTexts: [],
@@ -420,6 +440,12 @@
     state.perfectHits = 0;
     state.timeLeft = 90;
     state.bellowsHeld = false;
+    state.heldKeys.clear();
+    state.player.x = 372;
+    state.player.y = 468;
+    state.player.facing = 1;
+    state.player.moving = false;
+    state.player.walkTimer = 0;
     state.particles = [];
     state.floatingTexts = [];
     state.waterRipples = [];
@@ -444,6 +470,7 @@
     state.previousPhase = state.phase;
     state.phase = "help";
     state.bellowsHeld = false;
+    state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
     overlayHelp.classList.add("active");
   }
@@ -456,6 +483,7 @@
   function endShift() {
     state.phase = "gameover";
     state.bellowsHeld = false;
+    state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
 
     if (state.score > state.bestScore) {
@@ -801,7 +829,57 @@
     // Smooth needle spring
     state.needleTemp += (state.temp - state.needleTemp) * Math.min(1, dt * 12);
 
+    // 2D Blacksmith Player Movement (WASD / Arrow Keys, clamped inside screen)
+    updatePlayer(dt);
+
     updateHUD();
+  }
+
+  function updatePlayer(dt) {
+    const p = state.player;
+    const keys = state.heldKeys;
+    let dx = 0;
+    let dy = 0;
+
+    if (keys.has("arrowleft") || keys.has("a")) dx -= 1;
+    if (keys.has("arrowright") || keys.has("d")) dx += 1;
+    if (keys.has("arrowup") || keys.has("w")) dy -= 1;
+    if (keys.has("arrowdown") || keys.has("s")) dy += 1;
+
+    if (dx !== 0 || dy !== 0) {
+      const len = Math.hypot(dx, dy);
+      dx /= len;
+      dy /= len;
+
+      p.x += dx * p.speed * dt;
+      p.y += dy * p.speed * dt;
+
+      // Clamp strictly within the visible workshop screen
+      p.x = Math.max(PLAYER_BOUNDS.minX, Math.min(PLAYER_BOUNDS.maxX, p.x));
+      p.y = Math.max(PLAYER_BOUNDS.minY, Math.min(PLAYER_BOUNDS.maxY, p.y));
+
+      if (dx !== 0) p.facing = dx > 0 ? 1 : -1;
+      p.moving = true;
+      p.walkTimer += dt * 9;
+    } else {
+      p.moving = false;
+      p.walkTimer = 0;
+    }
+  }
+
+  function getNearbyStation() {
+    const p = state.player;
+    const bx = STATIONS.bellows.x + STATIONS.bellows.w * 0.5;
+    const ax = STATIONS.anvil.x + STATIONS.anvil.w * 0.5;
+    const qx = STATIONS.quench.x + STATIONS.quench.w * 0.5;
+    const dB = Math.abs(p.x - bx);
+    const dA = Math.abs(p.x - ax);
+    const dQ = Math.abs(p.x - qx);
+    const minD = Math.min(dB, dA, dQ);
+    if (minD > 165) return null;
+    if (minD === dB) return "bellows";
+    if (minD === dA) return "anvil";
+    return "quench";
   }
 
   function updateHUD() {
@@ -858,7 +936,7 @@
       quenchBtnSub.textContent = "Cool · Q";
       orderHint.textContent = `Heat into ${ord.minTemp}°C – ${ord.maxTemp}°C before hammering.`;
       coachPill.className = "coach-pill";
-      coachPill.innerHTML = `Hold <strong>Bellows</strong> (<code>W</code>) to reach <strong>${ord.minTemp}°C+</strong>`;
+      coachPill.innerHTML = `Hold <strong>Bellows</strong> (<code>F</code>) to reach <strong>${ord.minTemp}°C+</strong>`;
     }
   }
 
@@ -931,6 +1009,7 @@
     drawQuenchBarrel();
     drawEmberPyrometer();
     drawHammer();
+    drawBlacksmith();
     drawParticlesAndTexts();
 
     ctx.restore();
@@ -1391,7 +1470,7 @@
 
     // Station label
     const bActive = state.bellowsHeld || hoveredStation === "bellows";
-    drawStationBadge(b.x + 85, b.y + 162, "BELLOWS (W)", bActive ? "#ff8c38" : "#6c5d63");
+    drawStationBadge(b.x + 85, b.y + 162, "BELLOWS (F)", bActive ? "#ff8c38" : "#6c5d63");
     ctx.restore();
   }
 
@@ -1767,6 +1846,105 @@
     ctx.restore();
   }
 
+  // Simple 14x17 Pixel-Art Blacksmith Player Sprite
+  const BLACKSMITH_PALETTE = {
+    O: "#140d11",
+    H: "#36201a",
+    G: "#d49a45",
+    L: "#ffe08a",
+    S: "#f0b384",
+    s: "#cc865c",
+    E: "#1f1419",
+    R: "#b83527",
+    r: "#e05336",
+    A: "#5a3723",
+    a: "#7c4d30",
+    B: "#282228",
+    b: "#4a424d",
+  };
+
+  const BLACKSMITH_UPPER = [
+    "....OOOOOO....",
+    "...OHHHHHHO...",
+    "..OHHHGGHHHO..",
+    "..OHGGLGGLGO..",
+    "..OHSSSSSSHO..",
+    "...OSSESSEO...",
+    "...OSSSSssO...",
+    "..OORRRRRROO..",
+    ".ORrOAAAAOrRO.",
+    ".OSSOaAAaOSSO.",
+    ".OBBOAGGGABBO.",
+    "...OAAAAAAO...",
+    "...OAAaaAAO...",
+    "...OAAAAAAO...",
+  ];
+
+  const BLACKSMITH_LEGS = [
+    ["...OBBOOBBO...", "...OBbOOBbO...", "...OOOO.OOOO.."],
+    ["..OBBO..OBBO..", "..OBbO..OBbO..", "..OOOO..OOOO.."],
+    ["....OBBOOBBO..", "....OBbOOBbO..", "....OOOOOOOO.."],
+  ];
+
+  function drawBlacksmith() {
+    const p = state.player;
+    const sx = Math.round(p.x / PX) * PX;
+    const sy = Math.round(p.y / PX) * PX;
+
+    const legIdx = p.moving ? (Math.floor(p.walkTimer) % 2 === 0 ? 1 : 2) : 0;
+    const bob = p.moving && Math.floor(p.walkTimer) % 2 === 1 ? -PX : 0;
+    const rows = BLACKSMITH_UPPER.concat(BLACKSMITH_LEGS[legIdx]);
+
+    ctx.save();
+    // Ground shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + 1, 18, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle warm furnace rim aura under feet
+    if (sx < 560) {
+      ctx.fillStyle = "rgba(255, 136, 40, 0.16)";
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, 22, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Draw sprite anchored at bottom-center (sx, sy)
+    ctx.translate(sx, sy + bob);
+    if (p.facing < 0) ctx.scale(-1, 1);
+
+    const spriteW = 14 * PX;
+    const spriteH = rows.length * PX;
+    const ox = -Math.floor(spriteW * 0.5);
+    const oy = -spriteH;
+
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      for (let c = 0; c < row.length; c++) {
+        const ch = row[c];
+        if (ch === ".") continue;
+        ctx.fillStyle = BLACKSMITH_PALETTE[ch];
+        ctx.fillRect(ox + c * PX, oy + r * PX, PX, PX);
+      }
+    }
+
+    // Hand-held pixel forging hammer
+    const swingOff = state.hammerAnim > 0.35 ? 1 : 0;
+    const hx = ox + 12 * PX;
+    const hy = oy + (7 + swingOff * 2) * PX;
+    ctx.fillStyle = "#140d11";
+    ctx.fillRect(hx - PX, hy - PX, PX * 4, PX * 6);
+    ctx.fillStyle = "#7c4c2b";
+    ctx.fillRect(hx, hy, PX, PX * 4);
+    ctx.fillStyle = "#8f99a8";
+    ctx.fillRect(hx - PX, hy - PX, PX * 3, PX * 2);
+    ctx.fillStyle = "#c9d2e0";
+    ctx.fillRect(hx - PX, hy - PX, PX * 2, PX);
+
+    ctx.restore();
+  }
+
   function drawParticlesAndTexts() {
     for (const p of state.particles) {
       const alpha = Math.max(0, p.life / p.maxLife);
@@ -1892,7 +2070,7 @@
     startGame(state.mode === "zen" ? "zen" : "shift");
   });
 
-  // Keyboard Controls
+  // Keyboard Controls (WASD + Arrow keys for movement; F / Space / Q / E for stations)
   window.addEventListener("keydown", (e) => {
     if (e.key === "m" || e.key === "M") {
       sfx.enabled = !sfx.enabled;
@@ -1910,25 +2088,45 @@
 
     if (state.phase !== "playing") return;
 
-    if (e.key === "w" || e.key === "W" || e.key === "ArrowUp" || e.key === "f" || e.key === "F") {
+    const k = e.key.toLowerCase();
+    if (k === "w" || k === "a" || k === "s" || k === "d" || k === "arrowup" || k === "arrowdown" || k === "arrowleft" || k === "arrowright") {
+      e.preventDefault();
+      state.heldKeys.add(k);
+      return;
+    }
+
+    if (k === "f") {
       e.preventDefault();
       if (!e.repeat) setBellowsHeld(true);
     } else if (e.code === "Space" || e.key === "Enter") {
       e.preventDefault();
       if (!e.repeat) triggerHammer();
-    } else if (e.key === "q" || e.key === "Q" || e.key === "e" || e.key === "E") {
+    } else if (k === "q") {
       e.preventDefault();
       if (!e.repeat) triggerQuench();
+    } else if (k === "e") {
+      e.preventDefault();
+      if (!e.repeat) {
+        const near = getNearbyStation();
+        if (near === "bellows") setBellowsHeld(true);
+        else if (near === "anvil") triggerHammer();
+        else triggerQuench();
+      }
     }
   });
 
   window.addEventListener("keyup", (e) => {
-    if (e.key === "w" || e.key === "W" || e.key === "ArrowUp" || e.key === "f" || e.key === "F") {
+    const k = e.key.toLowerCase();
+    state.heldKeys.delete(k);
+    if (k === "f" || (k === "e" && state.bellowsHeld)) {
       setBellowsHeld(false);
     }
   });
 
-  window.addEventListener("blur", () => setBellowsHeld(false));
+  window.addEventListener("blur", () => {
+    state.heldKeys.clear();
+    setBellowsHeld(false);
+  });
   window.addEventListener("resize", resizeCanvas);
   if (typeof ResizeObserver !== "undefined" && canvas.parentElement) {
     new ResizeObserver(resizeCanvas).observe(canvas.parentElement);
