@@ -743,8 +743,14 @@
     }
 
     if (state.phase !== "playing") {
-      // Gentle idle needle drift on start screen
-      state.needleTemp += (state.temp - state.needleTemp) * Math.min(1, dt * 8);
+      // Gentle living workshop idle animation on start/menu screens
+      state.hearthHeat = 0.36 + Math.sin(state.elapsed * 1.6) * 0.14;
+      const ord = state.order;
+      const mid = (ord.minTemp + ord.maxTemp) * 0.5;
+      const idleTarget = state.phase === "start"
+        ? mid + Math.sin(state.elapsed * 1.1) * 160
+        : state.temp;
+      state.needleTemp += (idleTarget - state.needleTemp) * Math.min(1, dt * 6);
       return;
     }
 

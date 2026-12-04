@@ -88,42 +88,78 @@
       </div>
 
       <!-- Start / Mode Select Overlay -->
-      <div id="overlay-start" class="overlay-card active" role="dialog" aria-modal="true" aria-labelledby="start-title">
-        <div class="overlay-header">
-          <span class="overlay-kicker">Welcome to the Forge</span>
-          <h2 id="start-title">Ember Pyrometer</h2>
-          <p class="overlay-desc">
-            Read the brass pyrometer, keep each metal block inside its sweet-spot temperature, and forge masterwork pieces!
+      <div id="overlay-start" class="overlay-card start-screen active" role="dialog" aria-modal="true" aria-labelledby="start-title">
+        <!-- Ambient CSS Floating Embers -->
+        <div class="start-embers" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span>
+        </div>
+
+        <div class="start-hero-panel">
+          <div class="start-crest" aria-hidden="true">
+            <svg viewBox="0 0 64 64" class="crest-svg">
+              <defs>
+                <linearGradient id="brassRim" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#ffe08a" />
+                  <stop offset="50%" stop-color="#c88d3a" />
+                  <stop offset="100%" stop-color="#6b4417" />
+                </linearGradient>
+              </defs>
+              <circle cx="32" cy="32" r="28" fill="#171115" stroke="url(#brassRim)" stroke-width="4" />
+              <path d="M15 44 A 20 20 0 0 1 21 17" fill="none" stroke="#3b4c63" stroke-width="4.5" stroke-linecap="round" />
+              <path d="M21 17 A 20 20 0 0 1 43 17" fill="none" stroke="#38d399" stroke-width="5.5" stroke-linecap="round" />
+              <path d="M43 17 A 20 20 0 0 1 49 44" fill="none" stroke="#e8453c" stroke-width="4.5" stroke-linecap="round" />
+              <g class="crest-needle">
+                <polygon points="32,11 35,34 29,34" fill="#ff6b2b" />
+                <circle cx="32" cy="32" r="5" fill="url(#brassRim)" />
+              </g>
+            </svg>
+          </div>
+
+          <div class="overlay-header start-header">
+            <span class="overlay-kicker">Blocksmith Workshop · Dark Fantasy Forge</span>
+            <h2 id="start-title" class="start-title">Ember Pyrometer</h2>
+            <p class="overlay-desc">
+              Stoke the furnace, read the brass pyrometer dial, and strike glowing metal inside its sweet spot to forge masterwork relics.
+            </p>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-card">
+              <span class="step-num">1</span>
+              <h3>Heat with Bellows</h3>
+              <p>Hold <strong>Bellows</strong> (<code>W</code> / <code>↑</code>) until the needle enters the <strong>green zone</strong>.</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">2</span>
+              <h3>Hammer on Anvil</h3>
+              <p>Tap <strong>Hammer</strong> (<code>Space</code>) inside the target window to shape the block.</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">3</span>
+              <h3>Quench to Finish</h3>
+              <p>Hit <strong>Quench</strong> (<code>Q</code>) once shaped to seal the piece—or cool an overheat.</p>
+            </div>
+          </div>
+
+          <div class="mode-buttons start-actions">
+            <button id="btn-play-shift" class="primary-btn btn-start-game" type="button">
+              <span class="btn-start-icon" aria-hidden="true">🔥</span>
+              <span>Start Game</span>
+              <span class="btn-tag">90s Shift</span>
+            </button>
+            <button id="btn-play-zen" class="secondary-btn btn-free-forge" type="button">
+              <span aria-hidden="true">⚒️</span>
+              <span>Free Forge</span>
+              <span class="btn-tag muted">No Timer</span>
+            </button>
+          </div>
+
+          <p class="best-score-line">
+            <span aria-hidden="true">🏆</span> Best Shift Score: <strong id="best-score-display">0</strong>
           </p>
         </div>
-
-        <div class="steps-grid">
-          <div class="step-card">
-            <span class="step-num">1</span>
-            <h3>Heat with Bellows</h3>
-            <p>Hold <strong>Bellows</strong> (or <code>W</code> / <code>↑</code>) until the pyrometer needle enters the <strong>green target zone</strong>.</p>
-          </div>
-          <div class="step-card">
-            <span class="step-num">2</span>
-            <h3>Hammer on Anvil</h3>
-            <p>Tap <strong>Hammer</strong> (or <code>Space</code>) while in the zone. Striking too cold or too hot lowers quality!</p>
-          </div>
-          <div class="step-card">
-            <span class="step-num">3</span>
-            <h3>Quench to Finish</h3>
-            <p>Once all strikes are done, hit <strong>Quench</strong> (or <code>Q</code>) to cool &amp; seal the block. Quench early to cool an overheat!</p>
-          </div>
-        </div>
-
-        <div class="mode-buttons">
-          <button id="btn-play-shift" class="primary-btn" type="button">
-            🔥 Start 90s Shift
-          </button>
-          <button id="btn-play-zen" class="secondary-btn" type="button">
-            ⚒️ Free Forge (No Timer)
-          </button>
-        </div>
-        <p class="best-score-line">Best Shift Score: <strong id="best-score-display">0</strong></p>
       </div>
 
       <!-- Help Overlay -->
