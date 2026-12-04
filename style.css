@@ -264,6 +264,93 @@ body {
   transition: width 0.18s ease;
 }
 
+.kiln-temp-box {
+  align-items: center;
+}
+
+.kiln-control-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 1px;
+}
+
+.kiln-temp-val {
+  min-width: 50px;
+  text-align: center;
+  color: var(--ember-gold);
+}
+
+.kiln-temp-val.is-cold {
+  color: #7dd3fc;
+}
+
+.kiln-temp-val.is-safe {
+  color: var(--sweet-green);
+}
+
+.kiln-temp-val.is-guarded {
+  color: var(--ember-gold);
+}
+
+.kiln-step-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border-iron);
+  background: #171318;
+  color: var(--text-ivory);
+  font-size: 0.9rem;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.kiln-step-btn.cool:hover,
+.kiln-step-btn.cool.is-active {
+  border-color: var(--quench-cyan);
+  background: rgba(79, 195, 247, 0.18);
+  color: #8ce0ff;
+}
+
+.kiln-step-btn.heat:hover,
+.kiln-step-btn.heat.is-active {
+  border-color: var(--ember-orange);
+  background: rgba(255, 122, 41, 0.2);
+  color: #ffd180;
+}
+
+.kiln-step-btn:active {
+  transform: scale(0.92);
+}
+
+.guard-box {
+  align-items: center;
+}
+
+.guard-pill {
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  background: rgba(56, 211, 153, 0.14);
+  border: 1px solid rgba(56, 211, 153, 0.45);
+  color: var(--sweet-green);
+  white-space: nowrap;
+}
+
+.guard-pill.limiting {
+  background: rgba(255, 190, 77, 0.18);
+  border-color: var(--ember-gold);
+  color: #ffe08a;
+  box-shadow: 0 0 10px rgba(255, 190, 77, 0.35);
+}
+
 /* Main Interactive Canvas Stage */
 .canvas-stage {
   position: relative;
@@ -873,7 +960,9 @@ body {
   }
 
   .order-metrics {
+    flex-wrap: wrap;
     justify-content: space-between;
+    gap: 8px 12px;
   }
 
   .metric-box {

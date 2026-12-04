@@ -117,10 +117,14 @@
   const orderBadge = document.getElementById("order-metal-badge");
   const orderName = document.getElementById("order-name");
   const orderHint = document.getElementById("order-hint");
+  const hudCurrentTemp = document.getElementById("hud-current-temp");
   const orderTargetTemp = document.getElementById("order-target-temp");
+  const overheatGuardPill = document.getElementById("overheat-guard-pill");
   const orderStrikes = document.getElementById("order-strikes");
   const qualityFill = document.getElementById("quality-fill");
   const coachPill = document.getElementById("coach-pill");
+  const btnKilnCool = document.getElementById("btn-kiln-cool");
+  const btnKilnHeat = document.getElementById("btn-kiln-heat");
 
   const btnSound = document.getElementById("btn-sound");
   const btnHelp = document.getElementById("btn-help");
@@ -376,6 +380,10 @@
     bellowsCooldown: 0,
     furnaceStoked: false,
     furnaceBurst: 0,
+    kilnHeatHeld: false,
+    kilnCoolHeld: false,
+    overheatGuardTimer: 0,
+    guardAudioCooldown: 0,
     tempVelocity: 0,
     cinderNode: 0.45, // 0..1 lower kiln zone / cinder heat floor & draft
     damperNode: 0.45, // 0..1 upper kiln zone / flue vent & cooling rate
@@ -506,6 +514,7 @@
     state.needleTemp = state.temp;
     state.tempVelocity = 0;
     state.furnaceBurst = 0;
+    state.overheatGuardTimer = 0;
     updateHUD();
   }
 
@@ -520,6 +529,10 @@
     state.bellowsHeld = false;
     state.furnaceStoked = false;
     state.furnaceBurst = 0;
+    state.kilnHeatHeld = false;
+    state.kilnCoolHeld = false;
+    state.overheatGuardTimer = 0;
+    state.guardAudioCooldown = 0;
     state.tempVelocity = 0;
     state.cinderNode = 0.45;
     state.damperNode = 0.45;
@@ -564,9 +577,13 @@
     state.phase = "help";
     state.bellowsHeld = false;
     state.furnaceStoked = false;
+    state.kilnHeatHeld = false;
+    state.kilnCoolHeld = false;
     eHeldStation = null;
     state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
+    btnKilnHeat.classList.remove("is-active");
+    btnKilnCool.classList.remove("is-active");
     overlayHelp.classList.add("active");
   }
 
@@ -579,9 +596,13 @@
     state.phase = "gameover";
     state.bellowsHeld = false;
     state.furnaceStoked = false;
+    state.kilnHeatHeld = false;
+    state.kilnCoolHeld = false;
     eHeldStation = null;
     state.heldKeys.clear();
     btnBellows.classList.remove("is-active");
+    btnKilnHeat.classList.remove("is-active");
+    btnKilnCool.classList.remove("is-active");
 
     if (state.score > state.bestScore) {
       state.bestScore = state.score;
@@ -771,6 +792,61 @@
       spawnSparks(258 + (Math.random() - 0.5) * 38, 342, 6, "#ffe066", "#ff6b1a");
     }
     state.furnaceStoked = held;
+  }
+
+  function setKilnHeatHeld(held) {
+    if (state.phase !== "playing") {
+      state.kilnHeatHeld = false;
+      btnKilnHeat.classList.remove("is-active");
+      return;
+    }
+    if (held && !state.kilnHeatHeld) {
+      nudgeKilnTemp(30);
+    }
+    state.kilnHeatHeld = held;
+    btnKilnHeat.classList.toggle("is-active", held);
+  }
+
+  function setKilnCoolHeld(held) {
+    if (state.phase !== "playing") {
+      state.kilnCoolHeld = false;
+      btnKilnCool.classList.remove("is-active");
+      return;
+    }
+    if (held && !state.kilnCoolHeld) {
+      nudgeKilnTemp(-30);
+    }
+    state.kilnCoolHeld = held;
+    btnKilnCool.classList.toggle("is-active", held);
+  }
+
+  function nudgeKilnTemp(delta) {
+    if (state.phase !== "playing") return;
+    const ord = state.order;
+    const safeCeiling = ord.maxTemp;
+    if (delta > 0) {
+      if (state.temp >= safeCeiling) {
+        state.temp = safeCeiling;
+        state.overheatGuardTimer = 0.6;
+        spawnSteam(258, 224, 6);
+        spawnFloatingText(258, 212, "MAX SAFE TEMP!", "#ffbe4d");
+      } else {
+        state.temp = Math.min(safeCeiling, state.temp + delta);
+        if (state.temp >= safeCeiling) {
+          state.overheatGuardTimer = 0.5;
+        }
+        sfx.playBellows();
+        spawnSparks(258 + (Math.random() - 0.5) * 30, 340, 4, "#ffe066", "#ff6b1a");
+      }
+    } else {
+      state.temp = Math.max(25, state.temp + delta);
+      spawnSteam(258, 318, 8);
+      if (state.guardAudioCooldown <= 0) {
+        sfx.playQuench(false);
+        state.guardAudioCooldown = 0.16;
+      }
+    }
+    updateHUD();
   }
 
   function triggerHammer() {
@@ -1069,20 +1145,35 @@
     const ord = state.order;
     const prevTemp = state.temp;
     const kiln = getKilnRegulation();
+    const safeCeiling = ord.maxTemp;
 
     if (state.nodeAudioCooldown > 0) {
       state.nodeAudioCooldown = Math.max(0, state.nodeAudioCooldown - dt);
+    }
+    if (state.overheatGuardTimer > 0) {
+      state.overheatGuardTimer = Math.max(0, state.overheatGuardTimer - dt);
+    }
+    if (state.guardAudioCooldown > 0) {
+      state.guardAudioCooldown = Math.max(0, state.guardAudioCooldown - dt);
     }
 
     if (state.furnaceBurst > 0) {
       state.furnaceBurst = Math.max(0, state.furnaceBurst - dt);
     }
 
-    const stoking = state.bellowsHeld || state.furnaceStoked || state.furnaceBurst > 0;
+    const stoking = state.bellowsHeld || state.furnaceStoked || state.furnaceBurst > 0 || state.kilnHeatHeld;
     const tempRatio = Math.max(0, Math.min(1, state.temp / 1150));
 
-    // Bellows, interactive furnace stoking & cinder-hearth kiln zone regulation
-    if (stoking) {
+    // Bellows, interactive furnace stoking, player cool/heat actions & overheat prevention
+    if (state.kilnCoolHeld) {
+      state.bellowsSquish = Math.max(0, state.bellowsSquish - dt * 5);
+      const baseHeat = Math.min(0.8, 0.14 + tempRatio * 0.52);
+      state.hearthHeat += (baseHeat - state.hearthHeat) * Math.min(1, dt * 4);
+      state.temp = Math.max(25, state.temp - 240 * dt);
+      if (Math.random() < 0.35) {
+        spawnSteam(258, 318, 1);
+      }
+    } else if (stoking) {
       if (state.bellowsHeld) {
         state.bellowsSquish = Math.min(1, state.bellowsSquish + dt * 7);
       } else {
@@ -1091,15 +1182,28 @@
       const heatTarget = Math.min(1, 0.45 + tempRatio * 0.55);
       state.hearthHeat += (heatTarget - state.hearthHeat) * Math.min(1, dt * 6);
       const boost = state.furnaceStoked || state.furnaceBurst > 0 ? 1.15 : 1.0;
-      state.temp = Math.min(1200, state.temp + ord.heatRate * boost * kiln.heatMult * dt);
 
-      if (state.temp > kiln.kilnHighTemp && state.damperNode > 0.55) {
-        const overCeiling = state.temp - kiln.kilnHighTemp;
-        state.temp = Math.max(kiln.kilnHighTemp, state.temp - overCeiling * ord.coolRate * (state.damperNode - 0.45) * 0.7 * dt);
+      // Throttle heating smoothly near the safe upper limit and clamp to prevent overheating
+      const headroom = Math.max(0, safeCeiling - state.temp);
+      const throttle = headroom < 22 ? Math.max(0.2, headroom / 22) : 1.0;
+      const nextTemp = state.temp + ord.heatRate * boost * kiln.heatMult * throttle * dt;
+
+      if (nextTemp >= safeCeiling) {
+        state.temp = safeCeiling;
+        state.overheatGuardTimer = 0.55;
+        if (Math.random() < 0.32) {
+          spawnSteam(258, 224, 1);
+        }
+        if (state.guardAudioCooldown <= 0) {
+          sfx.playBellows();
+          state.guardAudioCooldown = 0.38;
+        }
+      } else {
+        state.temp = nextTemp;
       }
 
       state.bellowsCooldown -= dt;
-      if (state.bellowsCooldown <= 0) {
+      if (state.bellowsCooldown <= 0 && state.temp < safeCeiling) {
         state.bellowsCooldown = 0.28;
         sfx.playBellows();
       }
@@ -1111,20 +1215,27 @@
       const baseHeat = Math.min(0.92, 0.14 + state.cinderNode * 0.2 + tempRatio * 0.56);
       state.hearthHeat += (baseHeat - state.hearthHeat) * Math.min(1, dt * 3.5);
 
-      if (state.temp > kiln.kilnLowTemp) {
-        const excess = state.temp - kiln.kilnLowTemp;
-        const inZoneStability = kiln.zoneAligned && state.temp >= ord.minTemp && state.temp <= ord.maxTemp ? 0.55 : 1.0;
+      const safeFloor = Math.min(kiln.kilnLowTemp, safeCeiling);
+      if (state.temp > safeFloor) {
+        const excess = state.temp - safeFloor;
+        const inZoneStability = kiln.zoneAligned && state.temp >= ord.minTemp && state.temp <= safeCeiling ? 0.55 : 1.0;
         state.temp = Math.max(
-          kiln.kilnLowTemp,
+          safeFloor,
           state.temp - excess * ord.coolRate * kiln.coolMult * inZoneStability * dt
         );
-      } else if (state.temp < kiln.kilnLowTemp) {
-        const deficit = kiln.kilnLowTemp - state.temp;
+      } else if (state.temp < safeFloor) {
+        const deficit = safeFloor - state.temp;
         state.temp = Math.min(
-          kiln.kilnLowTemp,
+          safeFloor,
           state.temp + deficit * (0.08 + state.cinderNode * 0.14) * dt
         );
       }
+    }
+
+    // Hard safety cap: prevent the furnace from ever overheating past the metal's safe range
+    if (state.temp > safeCeiling) {
+      state.temp = safeCeiling;
+      state.overheatGuardTimer = Math.max(state.overheatGuardTimer, 0.45);
     }
 
     // Track smoothed temperature trend (°C/sec) for visual furnace response
@@ -1146,17 +1257,6 @@
         size: 6 + Math.random() * 7,
         color: state.damperNode > 0.75 ? "#9cc3dc" : "#8e98a8",
       });
-    }
-
-    // Overheat scorching penalty above danger threshold (buffered by damper venting)
-    if (state.temp > ord.maxTemp + 75 + kiln.scorchBuffer) {
-      state.quality = Math.max(0, state.quality - 11 * dt);
-      if (Math.random() < 0.18) {
-        spawnSparks(455 + (Math.random() - 0.5) * 40, 330, 1, "#ff4d4d", "#ff9e40");
-      }
-      if (state.quality <= 0) {
-        handleBlockCracked();
-      }
     }
 
     // Smooth needle spring
@@ -1248,6 +1348,7 @@
     orderBadge.textContent = ord.metal;
     orderBadge.style.backgroundColor = ord.badgeBg;
     orderName.textContent = ord.name;
+    hudCurrentTemp.textContent = `${Math.round(state.temp)}°C`;
     orderTargetTemp.textContent = `${ord.minTemp}°C – ${ord.maxTemp}°C`;
     orderStrikes.textContent = `${state.strikesDone} / ${ord.strikesRequired}`;
     qualityFill.style.width = `${Math.max(0, Math.round(state.quality))}%`;
@@ -1255,6 +1356,14 @@
     const readyToQuench = state.strikesDone >= ord.strikesRequired;
     const inSweetSpot = state.temp >= ord.minTemp && state.temp <= ord.maxTemp;
     const isOverheated = state.temp > ord.maxTemp;
+    const guardLimiting = state.overheatGuardTimer > 0 || state.temp >= ord.maxTemp - 2;
+
+    hudCurrentTemp.classList.toggle("is-cold", state.temp < ord.minTemp);
+    hudCurrentTemp.classList.toggle("is-safe", inSweetSpot && !guardLimiting);
+    hudCurrentTemp.classList.toggle("is-guarded", guardLimiting);
+
+    overheatGuardPill.textContent = guardLimiting ? "CAPPED" : "ACTIVE";
+    overheatGuardPill.classList.toggle("limiting", guardLimiting && state.phase === "playing");
 
     btnHammer.classList.toggle("sweet-ready", !readyToQuench && inSweetSpot && state.phase === "playing");
     btnQuench.classList.toggle("finish-ready", readyToQuench && state.phase === "playing");
@@ -1274,23 +1383,29 @@
     } else if (inSweetSpot) {
       quenchBtnTitle.textContent = "Quench (-200°C)";
       quenchBtnSub.textContent = "Cool · Q";
-      orderHint.textContent = `Sweet spot reached! Strike ${ord.strikesRequired - state.strikesDone} more time(s).`;
+      orderHint.textContent = guardLimiting
+        ? `Overheat Guard active at ${ord.maxTemp}°C max! Safe to hammer.`
+        : `Safe range reached! Strike ${ord.strikesRequired - state.strikesDone} more time(s).`;
       coachPill.className = "coach-pill sweet";
-      coachPill.innerHTML = `<strong>In Sweet Spot (${Math.round(state.temp)}°C)!</strong> Tap <strong>Hammer</strong> (<code>Space</code>)!`;
+      coachPill.innerHTML = guardLimiting
+        ? `<strong>Max Safe Temp (${Math.round(state.temp)}°C · Guarded)!</strong> Tap <strong>Hammer</strong> (<code>Space</code>)!`
+        : `<strong>In Safe Range (${Math.round(state.temp)}°C)!</strong> Tap <strong>Hammer</strong> (<code>Space</code>)!`;
     } else {
       quenchBtnTitle.textContent = "Quench (-200°C)";
       quenchBtnSub.textContent = "Cool · Q";
-      orderHint.textContent = `Heat into ${ord.minTemp}°C – ${ord.maxTemp}°C before hammering.`;
+      orderHint.textContent = `Heat into safe range ${ord.minTemp}°C – ${ord.maxTemp}°C before hammering.`;
       coachPill.className = "coach-pill";
       const kiln = getKilnRegulation();
-      if (kiln.kilnLowTemp > ord.maxTemp + 30) {
-        coachPill.innerHTML = `Cinder floor (${kiln.kilnLowTemp}°C) is high! Lower <strong>Cinder Node</strong> (<code>1</code>) or open <strong>Damper</strong>.`;
-      } else if (state.furnaceStoked) {
-        coachPill.innerHTML = `<strong>Stoking Furnace...</strong> Heat toward <strong>${ord.minTemp}°C+</strong>!`;
+      if (state.kilnCoolHeld) {
+        coachPill.innerHTML = `<strong>Venting Kiln...</strong> Cooling toward <strong>${ord.minTemp}°C – ${ord.maxTemp}°C</strong>.`;
+      } else if (kiln.kilnLowTemp > ord.maxTemp + 30) {
+        coachPill.innerHTML = `Cinder floor capped at ${ord.maxTemp}°C! Lower <strong>Cinder Node</strong> (<code>1</code>) if needed.`;
+      } else if (state.furnaceStoked || state.kilnHeatHeld) {
+        coachPill.innerHTML = `<strong>Stoking Kiln...</strong> Heating toward <strong>${ord.minTemp}°C+</strong>`;
       } else if (state.bellowsHeld) {
-        coachPill.innerHTML = `<strong>Pumping Bellows...</strong> Heat toward <strong>${ord.minTemp}°C+</strong>!`;
+        coachPill.innerHTML = `<strong>Pumping Bellows...</strong> Heating toward <strong>${ord.minTemp}°C+</strong>`;
       } else {
-        coachPill.innerHTML = `Hold <strong>Bellows</strong> (<code>F</code>) or stoke <strong>Furnace</strong> to reach <strong>${ord.minTemp}°C+</strong>`;
+        coachPill.innerHTML = `Use <strong>Bellows</strong> (<code>F</code>) or <strong>− / +</strong> to keep temp in <strong>${ord.minTemp}–${ord.maxTemp}°C</strong>`;
       }
     }
   }
@@ -1790,6 +1905,17 @@
       }
     }
 
+    // Safe Temperature Range Plaque on Furnace Hood (y = 220..238)
+    const guardActive = state.phase === "playing" && (state.overheatGuardTimer > 0 || displayTemp >= ord.maxTemp - 2);
+    roundRect(ctx, 186, 220, 144, 19, 5, "rgba(18, 13, 17, 0.92)", guardActive ? "#ffbe4d" : "#38d399", 1.3);
+    ctx.save();
+    ctx.font = "700 10px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = guardActive ? "#ffe08a" : "#86efac";
+    ctx.fillText(`SAFE: ${ord.minTemp}–${ord.maxTemp}°C`, 258, 229.5);
+    ctx.restore();
+
     // 5 Keystone Thermal Indicator Runes across furnace lintel (y = 247..256)
     const thresholds = [200, 450, 650, 850, 1050];
     for (let i = 0; i < thresholds.length; i++) {
@@ -1831,6 +1957,10 @@
     ctx.fillRect(gx - 3, minY, 3, 2);
     ctx.fillRect(gx - 3, maxY - 2, 3, 2);
 
+    // Overheat Prevention Cap Bar across gauge at ord.maxTemp
+    ctx.fillStyle = guardActive ? "#ffe066" : "#4fc3f7";
+    ctx.fillRect(gx - 4, minY - 1, gw + 8, 2.5);
+
     // Regulated kiln zone ticks on right edge of column gauge (amber floor, cyan ceiling)
     const kilnLowY = Math.round(gy + gh - (kiln.kilnLowTemp / 1200) * gh);
     const kilnHighY = Math.round(gy + gh - (kiln.kilnHighTemp / 1200) * gh);
@@ -1862,11 +1992,13 @@
     }
 
     // Furnace Temperature Readout & Status Pill
-    const isCooling = state.phase === "playing" && !stoking && state.tempVelocity < -8;
+    const isCooling = state.phase === "playing" && !stoking && (state.kilnCoolHeld || state.tempVelocity < -8);
     const statusText = isHot
       ? "OVERHEAT"
+      : guardActive
+      ? "GUARDED"
       : inSweet
-      ? "SWEET SPOT"
+      ? "SAFE ZONE"
       : stoking
       ? "HEATING"
       : isCooling
@@ -1876,6 +2008,8 @@
       : "WARMING";
     const statusColor = isHot
       ? "#ff6b6b"
+      : guardActive
+      ? "#ffe08a"
       : inSweet
       ? "#38d399"
       : isCooling
@@ -1890,12 +2024,14 @@
     ctx.fillText(`${Math.round(displayTemp)}°C · ${statusText}`, 258, 393.5);
     ctx.restore();
 
-    const furnaceBadgeLabel = stoking
+    const furnaceBadgeLabel = guardActive
+      ? "OVERHEAT GUARD!"
+      : stoking
       ? "STOKING FIRE!"
       : nearStation === "furnace"
       ? "FURNACE [E / CLICK]"
       : "FURNACE (CLICK/E)";
-    drawStationBadge(258, 424, furnaceBadgeLabel, fHovered ? "#ffbe4d" : "#78533b");
+    drawStationBadge(258, 424, furnaceBadgeLabel, guardActive ? "#ffe08a" : fHovered ? "#ffbe4d" : "#78533b");
 
     // Ambient pixel-art embers (hearth + workshop air)
     for (const e of state.ambientEmbers) {
@@ -3091,13 +3227,29 @@
   canvas.addEventListener("pointerup", releaseCanvasPointer);
   canvas.addEventListener("pointercancel", releaseCanvasPointer);
 
-  // Tactile control deck buttons
+  // Tactile control deck & kiln stepper buttons
   btnBellows.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     setBellowsHeld(true);
   });
   ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => {
     btnBellows.addEventListener(ev, () => setBellowsHeld(false));
+  });
+
+  btnKilnHeat.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    setKilnHeatHeld(true);
+  });
+  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => {
+    btnKilnHeat.addEventListener(ev, () => setKilnHeatHeld(false));
+  });
+
+  btnKilnCool.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    setKilnCoolHeld(true);
+  });
+  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => {
+    btnKilnCool.addEventListener(ev, () => setKilnCoolHeld(false));
   });
 
   btnHammer.addEventListener("click", () => triggerHammer());
@@ -3163,6 +3315,16 @@
       return;
     }
 
+    if (k === "-" || k === "_" || k === "v") {
+      e.preventDefault();
+      if (!e.repeat) setKilnCoolHeld(true);
+      return;
+    } else if (k === "=" || k === "+") {
+      e.preventDefault();
+      if (!e.repeat) setKilnHeatHeld(true);
+      return;
+    }
+
     if (k === "f") {
       e.preventDefault();
       if (!e.repeat) setBellowsHeld(true);
@@ -3200,6 +3362,12 @@
     if (k === "e" && eHeldStation === "furnace") {
       setFurnaceStoked(false);
     }
+    if (k === "-" || k === "_" || k === "v") {
+      setKilnCoolHeld(false);
+    }
+    if (k === "=" || k === "+") {
+      setKilnHeatHeld(false);
+    }
     if (k === "e") {
       eHeldStation = null;
     }
@@ -3211,6 +3379,8 @@
     draggingNode = null;
     setBellowsHeld(false);
     setFurnaceStoked(false);
+    setKilnHeatHeld(false);
+    setKilnCoolHeld(false);
   });
   window.addEventListener("resize", resizeCanvas);
   if (typeof ResizeObserver !== "undefined" && canvas.parentElement) {
